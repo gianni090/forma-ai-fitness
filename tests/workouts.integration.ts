@@ -19,6 +19,16 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
   ] }] };
   const input: Questionnaire = { goal: "health", level: "beginner", daysPerWeek: 1, durationMinutes: 30, equipment: ["Без оборудования"], limitations: "" };
   try {
+    await t.test("an empty dashboard excludes another user's program and active session", async () => {
+      await prisma.program.create({ data: { userId: other.id, name: "Other user's program" } });
+      await prisma.workoutSession.create({ data: { userId: other.id, title: "Other user's session" } });
+      const response = await getMe();
+      assert.equal(response.status, 200);
+      const dashboard = await response.json();
+      assert.deepEqual(dashboard.programs, []);
+      assert.equal(dashboard.active, null);
+      assert.equal(dashboard.stats.total, 0);
+    });
     const saved = await locked(user.id, tx => persistProgram(tx, user.id, program, "manual"));
     const workout = await prisma.planWorkout.findFirstOrThrow({ where: { programId: saved.id } });
     let sessionId = "", squatId = "", plankId = "", setId = "";
@@ -44,6 +54,16 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
       assert.equal(timed.sets[1].durationSeconds, 30);
       const edited = await writeSet(user.id, sessionId, { exerciseId: squatId, reps: 9, weight: 12.5, requestId: randomUUID() }, setId); assert.equal(edited.sets[0].reps, 9);
       const removed = await deleteSet(user.id, sessionId, timed.sets[1].id); assert.equal(removed.sets.length, 1);
+    });
+    await t.test("the dashboard returns the complete active session and planned exercises", async () => {
+      const expectedSession = await prisma.workoutSession.findUniqueOrThrow({ where: { id: sessionId }, include: sessionInclude });
+      const response = await getMe();
+      assert.equal(response.status, 200);
+      const dashboard = await response.json();
+      assert.deepEqual(dashboard.active, JSON.parse(JSON.stringify(sessionDto(expectedSession))));
+      assert.deepEqual(dashboard.programs.map((entry: { id: string }) => entry.id), [saved.id]);
+      assert.equal(dashboard.programs[0].data.title, program.title);
+      assert.equal(dashboard.programs[0].workouts[0].exercises[0].name, program.days[0].exercises[0].name);
     });
     await t.test("cannot edit a plan while its workout is active", async () => {
       const response = await editWorkout(new Request("http://localhost/api/workouts/" + workout.id, { method: "PATCH", body: JSON.stringify({ title: "Changed", exercises: program.days[0].exercises }) }), { params: Promise.resolve({ id: workout.id }) });
