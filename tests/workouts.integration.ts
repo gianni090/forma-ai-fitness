@@ -7,6 +7,7 @@ import { ApiError } from "../src/lib/errors";
 import type { GeneratedProgram, Questionnaire } from "../src/lib/ai";
 import { PATCH as editWorkout } from "../src/app/api/workouts/[id]/route";
 import { GET as getMe } from "../src/app/api/me/route";
+import { GET as getSessions } from "../src/app/api/sessions/route";
 if (process.env.INTEGRATION_TESTS !== "true") throw new Error("Run integration tests only against a dedicated test DB with INTEGRATION_TESTS=true.");
 test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", async t => {
   Object.assign(process.env, { NODE_ENV: "test", AUTH_DEMO_MODE: "true", OPENROUTER_API_KEY: "test-only", AI_PROVIDER: "openrouter", AI_DAILY_LIMIT: "2" });
@@ -97,6 +98,25 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
       assert.equal(old.title, "Integration workout");
       const future = await startSession(user.id, workout.id); assert.equal(future.session.exercises[0].sets, 4);
       await closeSession(user.id, future.session.id, true);
+    });
+    await t.test("session history preserves session details, cursor order and owner boundaries", async () => {
+      const history = (cursor?: string) => getSessions(new Request("http://localhost/api/sessions" + (cursor ? "?cursor=" + cursor : "")));
+      const expected = await prisma.workoutSession.findMany({ where: { userId: user.id }, include: sessionInclude, orderBy: [{ startedAt: "desc" }, { id: "desc" }] });
+      const first = await history();
+      assert.equal(first.status, 200);
+      assert.deepEqual(await first.json(), { sessions: JSON.parse(JSON.stringify(expected.map(sessionDto))), nextCursor: null });
+      const foreign = await prisma.workoutSession.findFirstOrThrow({ where: { userId: other.id } });
+      assert.equal((await history(foreign.id)).status, 400);
+      assert.equal((await history("missing")).status, 400);
+      const stamp = new Date();
+      await prisma.workoutSession.createMany({ data: Array.from({ length: 30 }, () => ({ userId: user.id, startedAt: stamp, finishedAt: stamp })) });
+      const sorted = await prisma.workoutSession.findMany({ where: { userId: user.id }, orderBy: [{ startedAt: "desc" }, { id: "desc" }], select: { id: true } });
+      const page1 = await (await history()).json();
+      assert.equal(page1.nextCursor, sorted[29].id);
+      const page2 = await (await history(page1.nextCursor)).json();
+      assert.equal(page2.nextCursor, null);
+      assert.deepEqual([...page1.sessions, ...page2.sessions].map(s => s.id), sorted.map(s => s.id));
+      assert.deepEqual(await (await history(sorted.at(-1)!.id)).json(), { sessions: [], nextCursor: null });
     });
     await t.test("AI reservations replay success and enforce persistent daily quotas", async () => {
       const key = randomUUID(); const run = await reserveGeneration(user.id, input, key);

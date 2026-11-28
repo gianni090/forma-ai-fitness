@@ -5,12 +5,16 @@ test("all program days and the timed workout journal work on desktop and mobile"
   const workouts = Array.from({ length: 7 }, (_, i) => ({ id: `day-${i + 1}`, day: i + 1, title: `Тренировка ${i + 1}`, focus: "Всё тело", exercises }));
   const data = { user: { name: "Тестовый пользователь", weeklyGoal: 3, timezone: "Europe/Moscow", activeProgramId: "p1" }, programs: [{ id: "p1", name: "Тестовая программа", archivedAt: null, createdAt: new Date().toISOString(), workouts }], active: null as Record<string, unknown> | null, aiConfigured: true, demo: false, stats: { total: 0, weekCount: 0, monthCount: 0, weekVolume: 0, days: Array.from({ length: 7 }, (_, i) => ({ date: `2026-10-${String(i + 1).padStart(2, "0")}`, count: 0, volume: 0 })) } };
   let session: Record<string, unknown> | null = null;
+  let historyReads = 0;
   let sets: Array<Record<string, unknown>> = [];
   await page.route("**/api/**", async route => {
     const req = route.request(); const path = new URL(req.url()).pathname;
     const body = req.method() === "GET" ? {} : req.postDataJSON();
     if (path === "/api/me") return route.fulfill({ json: data });
-    if (path === "/api/sessions" && req.method() === "GET") return route.fulfill({ json: { sessions: session ? [session] : [], nextCursor: null } });
+    if (path === "/api/sessions" && req.method() === "GET") {
+      if (++historyReads === 1) return route.fulfill({ status: 503, json: { error: "Unavailable" } });
+      return route.fulfill({ json: { sessions: session ? [session] : [], nextCursor: null } });
+    }
     if (path === "/api/sessions" && req.method() === "POST") {
       const workout = workouts.find(item => item.id === body.planId)!;
       session = { id: "session-1", title: workout.title, planId: workout.id, startedAt: new Date().toISOString(), exercises, sets, feedback: null }; data.active = session;
@@ -28,6 +32,12 @@ test("all program days and the timed workout journal work on desktop and mobile"
   await page.goto("/");
   await expect(page.getByRole("heading", { name: /Добрый день/ })).toBeVisible();
   await page.screenshot({ path: info.outputPath("overview.png"), fullPage: true });
+  expect(historyReads).toBe(0);
+  await page.getByRole("link", { name: "История", exact: true }).click();
+  await expect(page.getByText("Не удалось загрузить историю тренировок.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Обзор", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Попробовать снова" }).click();
+  await expect(page.getByText("Тренировок пока нет.", { exact: false })).toBeVisible();
   await page.getByRole("link", { name: "Мои планы", exact: true }).click();
   await expect(page.getByText("ДЕНЬ 7", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

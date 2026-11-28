@@ -1,16 +1,16 @@
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
-import { sessionInclude, sessionDto, startSession } from "@/lib/workouts";
+import { readSessionHistory } from "@/lib/session-history";
+import { startSession } from "@/lib/workouts";
 import { readBody, assertSameOrigin, json, errorResponse, ApiError } from "@/lib/errors";
 export async function GET(request: Request) {
+  let step = "profile";
   try {
     const user = await requireUser();
+    step = "history";
     const cursor = new URL(request.url).searchParams.get("cursor");
-    if (cursor && !await prisma.workoutSession.findFirst({ where: { id: cursor, userId: user.id } })) throw new ApiError(400, "Некорректная страница истории.");
-    const sessions = await prisma.workoutSession.findMany({ where: { userId: user.id }, include: sessionInclude, orderBy: [{ startedAt: "desc" }, { id: "desc" }], take: 31, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}) });
-    return json({ sessions: sessions.slice(0, 30).map(sessionDto), nextCursor: sessions.length > 30 ? sessions[29].id : null });
-  } catch (error) { return errorResponse(error); }
+    return json(await readSessionHistory(user.id, cursor || null));
+  } catch (error) { return errorResponse(error, `GET /api/sessions (${step})`); }
 }
 export async function POST(request: Request) {
   try {
