@@ -2,9 +2,12 @@ import { NextResponse } from "next/server";
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code = "request_failed") { super(message); }
 }
-export function errorResponse(error: unknown) {
+export function errorResponse(error: unknown, context?: string) {
   if (error instanceof ApiError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status, headers: { "Cache-Control": "no-store" } });
-  console.error("Request failed", error instanceof Error ? error.name : "UnknownError");
+  const code = error instanceof Error && "code" in error && typeof error.code === "string" && /^P\d{4}$/.test(error.code)
+    ? error.code
+    : undefined;
+  console.error("Request failed", [context, error instanceof Error ? error.name : "UnknownError", code].filter(Boolean).join(" "));
   return NextResponse.json({ error: "Не удалось выполнить действие. Проверьте подключение и повторите.", code: "server_error" }, { status: 503 });
 }
 export function json(data: unknown, status = 200) { return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } }); }
