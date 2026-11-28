@@ -1,5 +1,6 @@
 import { Prisma, type User } from "@prisma/client";
 import { prisma } from "./prisma";
+import { persistProgram } from "./program-persistence";
 import { ApiError } from "./errors";
 import { type GeneratedProgram, type Questionnaire, type TrainingContext, inputHash, aiConfig } from "./ai";
 import { feedbackSchema, setLogSchema } from "./validation";
@@ -134,19 +135,6 @@ export async function reserveGeneration(userId: string, input: Questionnaire, re
     await consume(tx, `${userId}:ai:day`, daily, midnight);
     return tx.aiRun.create({ data: { userId, ...config, requestKey: `${userId}:${requestId}`, inputHash: inputHash(input), status: "running", latencyMs: 0 } });
   });
-}
-export async function persistProgram(tx: Prisma.TransactionClient, userId: string, program: GeneratedProgram, source: string) {
-  const created = await tx.program.create({ data: { userId, name: program.title } });
-  for (const day of program.days) {
-    const workout = await tx.planWorkout.create({ data: { programId: created.id, title: day.title, focus: day.focus, dayOfWeek: day.day } });
-    for (const [index, item] of day.exercises.entries()) {
-      const exercise = await tx.exercise.upsert({ where: { name_equipment: { name: item.name, equipment: item.equipment } }, update: {}, create: { name: item.name, muscleGroup: item.muscleGroup, equipment: item.equipment } });
-      await tx.planExercise.create({ data: { planWorkoutId: workout.id, exerciseId: exercise.id, order: index + 1, targetSets: item.sets, targetReps: item.reps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes, muscleGroup: item.muscleGroup } });
-    }
-  }
-  await tx.programVersion.create({ data: { programId: created.id, version: 1, source, data: program as unknown as Prisma.InputJsonValue } });
-  await tx.user.update({ where: { id: userId }, data: { activeProgramId: created.id } });
-  return created;
 }
 export async function completeGeneration(user: User, runId: string, input: Questionnaire, result: { program: GeneratedProgram; provider: string; latencyMs: number }) {
   return locked(user.id, async tx => {

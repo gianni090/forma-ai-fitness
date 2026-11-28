@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { programInclude, workoutDto, locked, persistProgram } from "@/lib/workouts";
+import { programInclude, workoutDto } from "@/lib/workouts";
+import { persistProgram } from "@/lib/program-persistence";
 import { readBody, assertSameOrigin, json, errorResponse, ApiError } from "@/lib/errors";
 import { type GeneratedProgram } from "@/lib/ai";
 const schema = z.object({ name: z.string().trim().min(2).max(80) });
@@ -15,7 +16,16 @@ export async function GET() {
   catch (error) { return errorResponse(error); }
 }
 export async function POST(request: Request) {
-  try { assertSameOrigin(request); const user = await requireUser(); const parsed = schema.safeParse(await readBody(request)); if (!parsed.success) throw new ApiError(400, "Название должно содержать от 2 до 80 символов."); const program = await locked(user.id, tx => persistProgram(tx, user.id, { ...starter, title: parsed.data.name }, "manual")); return json({ programId: program.id }, 201); }
-  catch (error) { return errorResponse(error); }
+  let step = "profile";
+  try {
+    assertSameOrigin(request);
+    const user = await requireUser();
+    const parsed = schema.safeParse(await readBody(request));
+    if (!parsed.success) throw new ApiError(400, "Название должно содержать от 2 до 80 символов.");
+    step = "save";
+    const program = await persistProgram(prisma, user.id, { ...starter, title: parsed.data.name }, "manual");
+    return json({ programId: program.id }, 201);
+  } catch (error) {
+    return errorResponse(error, `POST /api/programs (${step})`);
+  }
 }
-

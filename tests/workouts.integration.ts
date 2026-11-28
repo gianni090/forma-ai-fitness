@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { prisma } from "../src/lib/prisma";
-import { startSession, writeSet, closeSession, deleteSet, saveFeedback, persistProgram, locked, reserveGeneration, completeGeneration, sessionInclude, sessionDto } from "../src/lib/workouts";
+import { startSession, writeSet, closeSession, deleteSet, saveFeedback, reserveGeneration, completeGeneration, sessionInclude, sessionDto } from "../src/lib/workouts";
+import { persistProgram } from "../src/lib/program-persistence";
 import { ApiError } from "../src/lib/errors";
 import type { GeneratedProgram, Questionnaire } from "../src/lib/ai";
 import { PATCH as editWorkout } from "../src/app/api/workouts/[id]/route";
+import { POST as createProgram } from "../src/app/api/programs/route";
 import { GET as getMe } from "../src/app/api/me/route";
 import { GET as getSessions } from "../src/app/api/sessions/route";
 if (process.env.INTEGRATION_TESTS !== "true") throw new Error("Run integration tests only against a dedicated test DB with INTEGRATION_TESTS=true.");
@@ -19,6 +21,7 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
     { name: `Plank ${suffix}`, muscleGroup: "Кор", equipment: "Без оборудования", metric: "seconds", sets: 2, reps: "30", restSeconds: 60, notes: "Timed exercise" },
   ] }] };
   const input: Questionnaire = { goal: "health", level: "beginner", daysPerWeek: 1, durationMinutes: 30, equipment: ["Без оборудования"], limitations: "" };
+  const starterExerciseIds: string[] = [];
   try {
     await t.test("an empty dashboard excludes another user's program and active session", async () => {
       await prisma.program.create({ data: { userId: other.id, name: "Other user's program" } });
@@ -30,7 +33,54 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
       assert.equal(dashboard.active, null);
       assert.equal(dashboard.stats.total, 0);
     });
-    const saved = await locked(user.id, tx => persistProgram(tx, user.id, program, "manual"));
+    await t.test("the starter plan is saved with workouts, version and active selection", async () => {
+      const title = "Мой стартовый план_1";
+      const existingExercises = new Set((await prisma.exercise.findMany({
+        where: { equipment: "Без оборудования", name: { in: ["Приседания с собственным весом", "Отжимания от стены", "Планка"] } },
+        select: { id: true },
+      })).map(exercise => exercise.id));
+      const response = await createProgram(new Request("http://localhost/api/programs", {
+        method: "POST",
+        body: JSON.stringify({ name: title }),
+      }));
+      assert.equal(response.status, 201);
+      const { programId } = await response.json();
+      const starter = await prisma.program.findUniqueOrThrow({
+        where: { id: programId },
+        include: { planWorkouts: { include: { exercises: { orderBy: { order: "asc" } } } }, versions: true },
+      });
+      const linkedExercises = starter.planWorkouts.flatMap(workout => workout.exercises.map(exercise => exercise.exerciseId));
+      starterExerciseIds.push(...linkedExercises.filter(id => !existingExercises.has(id)));
+      try {
+        assert.equal(starter.userId, user.id);
+        assert.equal(starter.name, title);
+        assert.equal(starter.versions[0].source, "manual");
+        assert.equal(starter.planWorkouts.length, 1);
+        assert.deepEqual(starter.planWorkouts[0].exercises.map(exercise => exercise.metric), ["reps", "reps", "seconds"]);
+        const dashboard = await (await getMe()).json();
+        assert.equal(dashboard.user.activeProgramId, programId);
+        assert.equal(dashboard.programs.find((entry: { id: string }) => entry.id === programId).workouts[0].exercises.length, 3);
+      } finally {
+        await prisma.program.delete({ where: { id: programId } });
+      }
+    });
+    await t.test("one catalog exercise can appear on different program days", async () => {
+      const firstDay = program.days[0];
+      const secondDay = { ...firstDay, day: 2, exercises: firstDay.exercises.map(exercise => ({ ...exercise, sets: 4 })) };
+      const saved = await persistProgram(prisma, user.id, { ...program, days: [firstDay, secondDay] }, "manual");
+      try {
+        const workouts = await prisma.planWorkout.findMany({
+          where: { programId: saved.id },
+          include: { exercises: { orderBy: { order: "asc" } } },
+          orderBy: { dayOfWeek: "asc" },
+        });
+        assert.deepEqual(workouts[0].exercises.map(exercise => exercise.exerciseId), workouts[1].exercises.map(exercise => exercise.exerciseId));
+        assert.deepEqual(workouts[1].exercises.map(exercise => exercise.targetSets), [4, 4]);
+      } finally {
+        await prisma.program.delete({ where: { id: saved.id } });
+      }
+    });
+    const saved = await persistProgram(prisma, user.id, program, "manual");
     const workout = await prisma.planWorkout.findFirstOrThrow({ where: { programId: saved.id } });
     let sessionId = "", squatId = "", plankId = "", setId = "";
     await t.test("parallel starts create one active session", async () => {
@@ -151,6 +201,7 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
     await prisma.user.deleteMany({ where: { id: { in: [user.id, other.id] } } });
     await prisma.rateLimit.deleteMany({ where: { key: { startsWith: user.id + ":" } } });
     await prisma.exercise.deleteMany({ where: { name: { endsWith: suffix } } });
+    await prisma.exercise.deleteMany({ where: { id: { in: starterExerciseIds }, planExercises: { none: {} }, sessionExercises: { none: {} } } });
     await prisma.$disconnect();
   }
 });
