@@ -54,6 +54,15 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
       assert.equal(result[0].finishedAt, result[1].finishedAt);
       await assert.rejects(writeSet(user.id, sessionId, { exerciseId: squatId, reps: 8, weight: 0, requestId: randomUUID() }), error => error instanceof ApiError && error.status === 409);
     });
+    await t.test("dashboard statistics include a completed workout and its recorded volume", async () => {
+      const response = await getMe();
+      assert.equal(response.status, 200);
+      const dashboard = await response.json();
+      assert.equal(dashboard.active, null);
+      assert.equal(dashboard.stats.total, 1);
+      assert.equal(dashboard.stats.weekCount, 1);
+      assert.equal(dashboard.stats.weekVolume, 9 * 12.5);
+    });
     await t.test("feedback is upserted for the owner only", async () => {
       const feedback = { sessionId, rating: 4, effort: 7, notes: "Integration feedback" };
       await Promise.all([saveFeedback(user.id, feedback), saveFeedback(user.id, feedback)]);
