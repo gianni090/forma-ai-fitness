@@ -7,7 +7,14 @@ export function errorResponse(error: unknown, context?: string) {
   const code = error instanceof Error && "code" in error && typeof error.code === "string" && /^P\d{4}$/.test(error.code)
     ? error.code
     : undefined;
-  console.error("Request failed", [context, error instanceof Error ? error.name : "UnknownError", code].filter(Boolean).join(" "));
+  const meta = code === "P2010" && error instanceof Error && "meta" in error
+    ? error.meta as { code?: unknown; driverAdapterError?: { cause?: { originalCode?: unknown; kind?: unknown } } } | undefined
+    : undefined;
+  const driver = meta?.driverAdapterError?.cause;
+  const sqlState = driver?.originalCode ?? meta?.code;
+  const sqlError = typeof sqlState === "string" && /^[A-Z0-9]{5}$/.test(sqlState) ? `SQLSTATE ${sqlState}` : undefined;
+  const connectionError = driver?.kind === "SocketTimeout" || driver?.kind === "ConnectionClosed" ? driver.kind : undefined;
+  console.error("Request failed", [context, error instanceof Error ? error.name : "UnknownError", code, sqlError, connectionError].filter(Boolean).join(" "));
   return NextResponse.json({ error: "Не удалось выполнить действие. Проверьте подключение и повторите.", code: "server_error" }, { status: 503 });
 }
 export function json(data: unknown, status = 200) { return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } }); }

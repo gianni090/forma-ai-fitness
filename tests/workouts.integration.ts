@@ -189,6 +189,10 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
         }
       });
       await assert.rejects(prisma.$transaction(async tx => {
+        await tx.$executeRawUnsafe("SET LOCAL ROLE pg_read_all_data");
+        await persistProgram(tx, user.id, program, "manual");
+      }), /permission denied for function forma_save_program/i);
+      await assert.rejects(prisma.$transaction(async tx => {
         await tx.$executeRawUnsafe("SET LOCAL ROLE pg_write_all_data");
         await tx.$executeRaw`INSERT INTO "User" ("id", "authId") VALUES (${randomUUID()}, ${randomUUID()})`;
       }), /row-level security/i);
