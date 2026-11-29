@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { prisma } from "./prisma";
+import { prisma, retryConnectionRead } from "./prisma";
 import { ApiError } from "./errors";
 import { sessionDto } from "./workouts";
 
@@ -76,30 +76,10 @@ export async function readSessionHistory(authId: string, cursor: string | null) 
            COALESCE(jsonb_agg(${sessionJson} ORDER BY s."startedAt" DESC, s.id DESC), '[]'::jsonb) AS sessions
     FROM page AS s
   `;
-  const [page] = await retryClosedRead(query);
+  const [page] = await retryConnectionRead(query);
   if (!page.valid) throw new ApiError(400, "Некорректная страница истории.");
   return {
     sessions: page.sessions.slice(0, 30).map(storedSessionDto),
     nextCursor: page.sessions.length > 30 ? page.sessions[29].id : null,
   };
-}
-
-export async function retryClosedRead<T>(read: () => Promise<T>): Promise<T> {
-  try {
-    return await read();
-  } catch (error) {
-    const prismaError = error instanceof Prisma.PrismaClientKnownRequestError ? error : undefined;
-    const prismaCode = prismaError?.code;
-    const meta = prismaCode === "P2010" ? prismaError?.meta : undefined;
-    const driver = meta?.driverAdapterError as { cause?: { kind?: string } } | undefined;
-    const connectionKind = driver?.cause?.kind;
-    const connectionMessage = error instanceof Error && [
-      "timeout exceeded when trying to connect",
-      "Connection terminated due to connection timeout",
-      "Connection terminated unexpectedly",
-    ].includes(error.message);
-    if (prismaCode !== "P1017" && prismaCode !== "P1008" &&
-        connectionKind !== "ConnectionClosed" && connectionKind !== "SocketTimeout" && !connectionMessage) throw error;
-    return read();
-  }
 }

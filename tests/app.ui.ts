@@ -162,3 +162,30 @@ test("a saved starter program appears immediately with its workouts", async ({ p
   await expect(page.getByText("Всё тело")).toBeVisible();
   expect(dashboardReads).toBe(1);
 });
+
+test("a stalled dashboard shows a retry button and can recover without a reload", async ({ page }) => {
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = ms => timeout(ms === 22_000 ? 300 : ms);
+  });
+  let attempts = 0;
+  await page.route("**/api/me", async route => {
+    if (++attempts === 1) {
+      // Leave the first response pending until after the browser deadline.
+      await new Promise(resolve => setTimeout(resolve, 650));
+      await route.abort().catch(() => {});
+      return;
+    }
+    await route.fulfill({ json: {
+      user: { name: "Спортсмен", weeklyGoal: 3, timezone: "Europe/Moscow", activeProgramId: null, onboardingRequired: false, questionnaire: null },
+      programs: [], active: null, aiConfigured: false, demo: false,
+      stats: { total: 0, weekCount: 0, monthCount: 0, weekVolume: 0, days: [] },
+    } });
+  });
+
+  await page.goto("/");
+  await expect(page.getByRole("main").getByRole("alert")).toHaveText("Сервер долго не отвечает. Попробуйте снова.");
+  await page.getByRole("button", { name: "Попробовать снова" }).click();
+  await expect(page.getByRole("heading", { name: "Добрый день, Спортсмен" })).toBeVisible();
+  expect(attempts).toBe(2);
+});

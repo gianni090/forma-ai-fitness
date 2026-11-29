@@ -1,10 +1,10 @@
-import { prisma } from "./prisma";
+import { prisma, retryConnectionRead } from "./prisma";
 import { ApiError } from "./errors";
 import { createClient } from "./supabase/server";
 
 async function getOrCreateUser(authId: string, name: string) {
   const where = { authId };
-  const existing = await prisma.user.findUnique({ where });
+  const existing = await retryConnectionRead(() => prisma.user.findUnique({ where }));
   if (existing) return existing;
 
   // Keep the conflict update nonempty so Prisma can use a PostgreSQL upsert.

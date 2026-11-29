@@ -11,6 +11,7 @@ import styles from "./page.module.css";
 
 type View = "overview" | "workout" | "history" | "plans" | "ai" | "profile";
 const views: Array<{ id: View; name: string; icon: string }> = [{ id: "overview", name: "Обзор", icon: "⌂" }, { id: "workout", name: "Тренировка", icon: "◉" }, { id: "history", name: "История", icon: "◷" }, { id: "plans", name: "Мои планы", icon: "▦" }, { id: "ai", name: "AI-тренер", icon: "✦" }, { id: "profile", name: "Профиль", icon: "○" }];
+const diaryTimeoutMs = 22_000;
 const number = (value: number) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(value);
 const duration = (seconds: number) => seconds >= 60 ? `${Math.floor(seconds / 60)} мин${seconds % 60 ? ` ${seconds % 60} сек` : ""}` : `${seconds} сек`;
 
@@ -20,7 +21,7 @@ export default function Home() {
   const [historyVersion, setHistoryVersion] = useState(0);
   const [view, setView] = useState<View>("overview"); const [loading, setLoading] = useState(true);
   const [auth, setAuth] = useState(false); const [setup, setSetup] = useState(""); const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(""); const actionLock = useRef(false);
+  const [busy, setBusy] = useState(""); const actionLock = useRef(false); const loadingDiary = useRef(false);
   const [tick, setTick] = useState(() => Date.now()); const [restEnd, setRestEnd] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState(""); const [reps, setReps] = useState("8"); const [weight, setWeight] = useState("0"); const [seconds, setSeconds] = useState("30");
   const [editingSet, setEditingSet] = useState<SetEntry | null>(null); const pendingSet = useRef<string | null>(null); const pendingAi = useRef<string | null>(null);
@@ -31,9 +32,10 @@ export default function Home() {
   const [rating, setRating] = useState(5); const [effort, setEffort] = useState(6); const [feedbackNotes, setFeedbackNotes] = useState("");
 
   const refresh = useCallback(async (initial = false) => {
-    const next = await request<DashboardData>("/api/me");
+    const signal = AbortSignal.timeout(diaryTimeoutMs);
+    const next = await request<DashboardData>("/api/me", "GET", undefined, signal);
     if (next.active && (!next.active.exercises.length || next.active.exercises.some(item => !item.sets))) {
-      next.active = (await request<{ session: Session }>("/api/sessions", "POST", {})).session;
+      next.active = (await request<{ session: Session }>("/api/sessions", "POST", {}, signal)).session;
     }
     setData(next); setAuth(false); setSetup("");
     if (initial) setProfile({ name: next.user.name, weeklyGoal: next.user.weeklyGoal, timezone: next.user.timezone });
@@ -44,14 +46,23 @@ export default function Home() {
     return next;
   }, [setProfile]);
   const load = useCallback(async () => {
+    if (loadingDiary.current) return;
+    loadingDiary.current = true;
+    setLoading(true);
     try { await refresh(true); }
     catch (error) {
       if (error instanceof RequestError && error.status === 401) {
         setAuth(true); setData(null);
         setSetup(new URLSearchParams(window.location.search).get("authError") === "1" ? "Ссылка входа устарела или недействительна. Войдите в аккаунт или запросите новую ссылку восстановления." : "");
       }
-      else setSetup(error instanceof Error ? error.message : "Не удалось загрузить приложение.");
-    } finally { setLoading(false); }
+      else {
+        setAuth(false);
+        setSetup(error instanceof Error ? error.message : "Не удалось загрузить приложение.");
+      }
+    } finally {
+      loadingDiary.current = false;
+      setLoading(false);
+    }
   }, [refresh]);
   useEffect(() => { let live = true; queueMicrotask(() => { if (live) void load(); }); return () => { live = false; }; }, [load]);
   useEffect(() => {
@@ -266,7 +277,7 @@ function WorkoutHistory({ visible, version, date, openFeedback }: {
       const cursor = target?.cursor;
       const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
       try {
-        const next = await request<HistoryPage>(`/api/sessions${suffix}`);
+        const next = await request<HistoryPage>(`/api/sessions${suffix}`, "GET", undefined, AbortSignal.timeout(diaryTimeoutMs));
         if (!live) return;
         setResult({
           ...next,

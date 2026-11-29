@@ -1,8 +1,8 @@
 import { Prisma } from "@prisma/client";
-import { prisma } from "./prisma";
+import { prisma, retryConnectionRead } from "./prisma";
 import { type StatSession } from "./stats";
 import { workoutDto } from "./workouts";
-import { retryClosedRead, sessionJson, storedSessionDto, type StoredSession } from "./session-history";
+import { sessionJson, storedSessionDto, type StoredSession } from "./session-history";
 
 type DashboardRow = {
   programs: Array<{
@@ -76,7 +76,7 @@ function queryDashboard(userId: string, since: Date) {
 }
 
 export async function readDashboard(userId: string, since: Date) {
-  const [{ programs, active, recent, total }] = await retryClosedRead(() => queryDashboard(userId, since));
+  const [{ programs, active, recent, total }] = await retryConnectionRead(() => queryDashboard(userId, since));
   return {
     programs: programs.map(({ archivedAt, createdAt, planWorkouts, version, ...program }) => ({
       ...program,
