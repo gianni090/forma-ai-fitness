@@ -1,14 +1,22 @@
 import type { Prisma } from "@prisma/client";
 import type { GeneratedProgram } from "./ai";
+import type { Program, Workout } from "./types";
 
 export async function persistProgram(
   db: Pick<Prisma.TransactionClient, "$queryRaw">,
   userId: string,
   program: GeneratedProgram,
   source: string,
-) {
-  const [created] = await db.$queryRaw<Array<{ id: string }>>`
-    SELECT program_id AS id FROM public.forma_save_program(${userId}, ${JSON.stringify(program)}::jsonb, ${source})
+): Promise<Program> {
+  const [created] = await db.$queryRaw<Array<{ id: string; createdAt: string; workouts: Workout[] }>>`
+    SELECT id, (created_at AT TIME ZONE 'UTC')::text AS "createdAt", workouts
+    FROM public.forma_save_program_details(${userId}, ${JSON.stringify(program)}::jsonb, ${source})
   `;
-  return created;
+  return {
+    ...created,
+    createdAt: new Date(created.createdAt).toISOString(),
+    name: program.title,
+    archivedAt: null,
+    data: program,
+  };
 }

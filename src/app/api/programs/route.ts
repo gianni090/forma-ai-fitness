@@ -24,7 +24,7 @@ export async function POST(request: Request) {
     if (!parsed.success) throw new ApiError(400, "Название должно содержать от 2 до 80 символов.");
     step = "save";
     const program = await persistProgram(prisma, user.id, { ...starter, title: parsed.data.name }, "manual");
-    return json({ programId: program.id }, 201);
+    return json({ programId: program.id, savedProgram: program }, 201);
   } catch (error) {
     return errorResponse(error, `POST /api/programs (${step})`);
   }

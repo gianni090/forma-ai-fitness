@@ -21,8 +21,8 @@ export async function POST(request: Request) {
     const run = await reserveGeneration(user.id, input, requestId); runId = run.id;
     if (run.status === "completed") return json({ program: run.output, programId: run.programId, resumed: true });
     const result = await generateProgram(input, await trainingContext(user.id));
-    const programId = await completeGeneration(user.id, run.id, result);
-    return json({ program: result.program, programId }, 201);
+    const savedProgram = await completeGeneration(user.id, run.id, result);
+    return json({ program: result.program, programId: savedProgram.id, savedProgram }, 201);
   } catch (error) {
     if (runId) await prisma.aiRun.updateMany({ where: { id: runId, status: "running" }, data: { status: "failed", latencyMs: Date.now() - started, error: error instanceof ApiError ? error.code : "internal_error" } }).catch(() => undefined);
     return errorResponse(error);

@@ -1,12 +1,12 @@
 import { z } from "zod";
-import { requireUser } from "@/lib/auth";
+import { requireIdentity, requireUser } from "@/lib/auth";
 import { readSessionHistory } from "@/lib/session-history";
 import { startSession } from "@/lib/workouts";
 import { readBody, assertSameOrigin, json, errorResponse, ApiError } from "@/lib/errors";
 export async function GET(request: Request) {
-  let step = "profile";
+  let step = "auth";
   try {
-    const user = await requireUser();
+    const user = await requireIdentity();
     step = "history";
     const cursor = new URL(request.url).searchParams.get("cursor");
     return json(await readSessionHistory(user.id, cursor || null));

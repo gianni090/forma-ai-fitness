@@ -70,7 +70,7 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
         body: JSON.stringify({ name: title }),
       }));
       assert.equal(response.status, 201);
-      const { programId } = await response.json();
+      const { programId, savedProgram } = await response.json();
       const starter = await prisma.program.findUniqueOrThrow({
         where: { id: programId },
         include: { planWorkouts: { include: { exercises: { orderBy: { order: "asc" } } } }, versions: true },
@@ -85,7 +85,9 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
         assert.deepEqual(starter.planWorkouts[0].exercises.map(exercise => exercise.metric), ["reps", "reps", "seconds"]);
         const dashboard = await (await getMe()).json();
         assert.equal(dashboard.user.activeProgramId, programId);
-        assert.equal(dashboard.programs.find((entry: { id: string }) => entry.id === programId).workouts[0].exercises.length, 3);
+        const dashboardProgram = dashboard.programs.find((entry: { id: string }) => entry.id === programId);
+        assert.equal(dashboardProgram.workouts[0].exercises.length, 3);
+        assert.deepEqual(savedProgram, dashboardProgram);
       } finally {
         await prisma.program.delete({ where: { id: programId } });
       }

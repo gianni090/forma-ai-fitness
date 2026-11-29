@@ -140,6 +140,6 @@ export async function completeGeneration(userId: string, runId: string, result: 
   return locked(userId, async tx => {
     const program = await persistProgram(tx, userId, result.program, result.provider);
     await tx.aiRun.update({ where: { id: runId }, data: { status: "completed", output: result.program as unknown as Prisma.InputJsonValue, latencyMs: result.latencyMs, programId: program.id } });
-    return program.id;
+    return program;
   });
 }

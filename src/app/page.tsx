@@ -5,7 +5,7 @@ import { AuthPanel } from "@/components/AuthPanel";
 import { FitnessQuestionnaireForm } from "@/components/FitnessQuestionnaireForm";
 import { WorkoutEditor } from "@/components/WorkoutEditor";
 import { request, RequestError } from "@/lib/client";
-import type { DashboardData, Session, SetEntry, Workout } from "@/lib/types";
+import type { DashboardData, Program, Session, SetEntry, Workout } from "@/lib/types";
 import type { FitnessQuestionnaire } from "@/lib/questionnaire";
 import styles from "./page.module.css";
 
@@ -35,7 +35,7 @@ export default function Home() {
     if (next.active && (!next.active.exercises.length || next.active.exercises.some(item => !item.sets))) {
       next.active = (await request<{ session: Session }>("/api/sessions", "POST", {})).session;
     }
-    setData(next); setHistoryVersion(version => version + 1); setAuth(false); setSetup("");
+    setData(next); setAuth(false); setSetup("");
     if (initial) setProfile({ name: next.user.name, weeklyGoal: next.user.weeklyGoal, timezone: next.user.timezone });
     if (next.active) {
       const saved = Number(localStorage.getItem(`rest:${next.active.id}`));
@@ -60,20 +60,34 @@ export default function Home() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
   useEffect(() => { const timer = setInterval(() => setTick(Date.now()), data?.active || restEnd ? 1000 : 60_000); return () => clearInterval(timer); }, [data?.active?.id, restEnd, data?.active]);
-  async function perform(label: string, action: () => Promise<void>, success = "") {
+  async function perform(label: string, action: () => Promise<void>, success = "", refreshDashboard = true) {
     if (actionLock.current) return false; actionLock.current = true; setBusy(label); setMessage("");
-    try { await action(); await refresh(); if (success) setMessage(success); return true; }
+    try { await action(); if (refreshDashboard) await refresh(); if (success) setMessage(success); return true; }
     catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось выполнить действие."); return false; }
     finally { actionLock.current = false; setBusy(""); }
   }
   function navigate(next: View) { setView(next); router.push(`#${next}`, { scroll: false }); }
+  function showSavedProgram(program: Program) {
+    setData(current => current && {
+      ...current,
+      user: { ...current.user, activeProgramId: program.id },
+      programs: [program, ...current.programs.filter(item => item.id !== program.id)],
+    });
+    setArchive(false);
+  }
+  async function createStarterProgram() {
+    await perform("create", async () => {
+      const { savedProgram } = await request<{ savedProgram: Program }>("/api/programs", "POST", { name: newName });
+      showSavedProgram(savedProgram);
+    }, "Стартовая программа создана. Можно настроить упражнения.", false);
+  }
   function chooseExercise(id: string) {
     setSelectedId(id); setEditingSet(null); pendingSet.current = null;
     const item = data?.active?.exercises.find(item => item.id === id); const target = item?.reps.match(/^\d+/)?.[0];
     setReps(target || "8"); setSeconds(target || "30"); setWeight("0");
   }
   async function start(workoutId: string) {
-    await perform("start", async () => { const result = await request<{ session: Session }>("/api/sessions", "POST", { planId: workoutId }); setSelectedId(result.session.exercises[0]?.id || ""); setEditingSet(null); navigate("workout"); }, "Тренировка начата. Записывайте подходы после выполнения.");
+    await perform("start", async () => { const result = await request<{ session: Session }>("/api/sessions", "POST", { planId: workoutId }); setSelectedId(result.session.exercises[0]?.id || ""); setEditingSet(null); setHistoryVersion(version => version + 1); navigate("workout"); }, "Тренировка начата. Записывайте подходы после выполнения.");
   }
   async function addSet() {
     const active = data?.active; const selected = active?.exercises.find(item => item.id === selectedId) || active?.exercises[0];
@@ -83,6 +97,7 @@ export default function Home() {
     const ok = await perform("set", async () => {
       const path = `/api/sessions/${active.id}/sets${editingSet ? `/${editingSet.id}` : ""}`;
       await request(path, editingSet ? "PATCH" : "POST", body);
+      setHistoryVersion(version => version + 1);
       if (!editingSet) { const target = Date.now() + selected.restSeconds * 1000; setRestEnd(target); localStorage.setItem(`rest:${active.id}`, String(target)); }
     }, editingSet ? "Подход исправлен." : "Подход сохранён.");
     if (ok) { pendingSet.current = null; setEditingSet(null); }
@@ -91,7 +106,9 @@ export default function Home() {
     const active = data?.active; if (!active) return;
     await perform("close", async () => {
       const result = await request<{ session: Session }>(`/api/sessions/${active.id}/${cancel ? "cancel" : "finish"}`, "PATCH");
-      localStorage.removeItem(`rest:${active.id}`); setRestEnd(null); setEditingSet(null); pendingSet.current = null; navigate("history");
+      localStorage.removeItem(`rest:${active.id}`); setRestEnd(null); setEditingSet(null); pendingSet.current = null;
+      setHistoryVersion(version => version + 1);
+      navigate("history");
       if (!cancel) openFeedback(result.session);
     }, cancel ? "Тренировка отменена. Записанные подходы сохранены в истории." : "Тренировка завершена. Оцените, как она прошла.");
   }
@@ -99,9 +116,15 @@ export default function Home() {
   async function generate() {
     pendingAi.current ??= crypto.randomUUID();
     await perform("ai", async () => {
-      try { await request("/api/ai/program", "POST", { requestId: pendingAi.current }); pendingAi.current = null; navigate("plans"); }
+      try {
+        const { savedProgram } = await request<{ savedProgram?: Program }>("/api/ai/program", "POST", { requestId: pendingAi.current });
+        if (savedProgram) showSavedProgram(savedProgram);
+        else { await refresh(); setArchive(false); }
+        pendingAi.current = null;
+        navigate("plans");
+      }
       catch (error) { if (error instanceof RequestError && error.status !== 0 && error.code !== "ai_running") pendingAi.current = null; throw error; }
-    }, "Персональная программа создана и выбрана активной.");
+    }, "Персональная программа создана и выбрана активной.", false);
   }
   async function saveQuestionnaire(questionnaire: FitnessQuestionnaire) {
     const result = await request<{ questionnaire: FitnessQuestionnaire }>("/api/profile/questionnaire", "PUT", questionnaire);
@@ -169,7 +192,7 @@ export default function Home() {
       <header className={styles.header}><div><p className={styles.eyebrow}>{date(new Date(tick).toISOString())}</p><h1>{view === "overview" ? `Добрый день, ${data.user.name}` : views.find(item => item.id === view)?.name}</h1><p className={styles.subtitle}>Последовательность важнее идеальности. Двигайтесь в своём темпе.</p></div>{active && <button className={styles.secondaryButton} onClick={() => navigate("workout")}>Продолжить тренировку →</button>}</header>
       {data.demo && <p className={styles.notice}>Локальный демо-режим. В опубликованном приложении используется личный аккаунт.</p>}
       {message && <div className={styles.notice} role="status" aria-live="polite">{message}</div>}
-      {feedbackSession && <section className={styles.panel}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>ОБРАТНАЯ СВЯЗЬ</p><h2>{feedbackSession.title}</h2></div><button className={styles.textButton} onClick={() => setFeedbackSession(null)}>Позже</button></div><form className={styles.formGrid} onSubmit={event => { event.preventDefault(); void perform("feedback", async () => { await request("/api/feedback", "POST", { sessionId: feedbackSession.id, rating, effort, notes: feedbackNotes }); setFeedbackSession(null); }, "Оценка сохранена и будет учтена при генерации программы."); }}><label>Оценка<select value={rating} onChange={e => setRating(Number(e.target.value))}>{[5, 4, 3, 2, 1].map(value => <option key={value} value={value}>{value} / 5</option>)}</select></label><label>Сложность<select value={effort} onChange={e => setEffort(Number(e.target.value))}>{Array.from({ length: 10 }, (_, i) => i + 1).map(value => <option key={value}>{value}</option>)}</select></label><label className={styles.fullField}>Комментарий<textarea maxLength={500} value={feedbackNotes} onChange={e => setFeedbackNotes(e.target.value)} placeholder="Что получилось, что стоит изменить?" /></label><button className={styles.startButton} disabled={Boolean(busy)}>Сохранить оценку</button></form></section>}
+      {feedbackSession && <section className={styles.panel}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>ОБРАТНАЯ СВЯЗЬ</p><h2>{feedbackSession.title}</h2></div><button className={styles.textButton} onClick={() => setFeedbackSession(null)}>Позже</button></div><form className={styles.formGrid} onSubmit={event => { event.preventDefault(); void perform("feedback", async () => { await request("/api/feedback", "POST", { sessionId: feedbackSession.id, rating, effort, notes: feedbackNotes }); setFeedbackSession(null); setHistoryVersion(version => version + 1); }, "Оценка сохранена и будет учтена при генерации программы."); }}><label>Оценка<select value={rating} onChange={e => setRating(Number(e.target.value))}>{[5, 4, 3, 2, 1].map(value => <option key={value} value={value}>{value} / 5</option>)}</select></label><label>Сложность<select value={effort} onChange={e => setEffort(Number(e.target.value))}>{Array.from({ length: 10 }, (_, i) => i + 1).map(value => <option key={value}>{value}</option>)}</select></label><label className={styles.fullField}>Комментарий<textarea maxLength={500} value={feedbackNotes} onChange={e => setFeedbackNotes(e.target.value)} placeholder="Что получилось, что стоит изменить?" /></label><button className={styles.startButton} disabled={Boolean(busy)}>Сохранить оценку</button></form></section>}
       {view === "overview" && <>
         <div className={styles.stats}>{[{ label: "Тренировок за 7 дней", value: data.stats.weekCount, unit: `/ ${data.user.weeklyGoal}` }, { label: "Тренировок в месяце", value: data.stats.monthCount, unit: "" }, { label: "Объём за 7 дней", value: data.stats.weekVolume, unit: "кг" }].map(item => <article className={styles.statCard} key={item.label}><small>{item.label}</small><strong>{number(item.value)} <em>{item.unit}</em></strong></article>)}</div>
         <section className={styles.panel}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>АКТИВНАЯ ПРОГРАММА</p><h2>{activeProgram?.name || "Начните с программы"}</h2><p>{active ? "Есть незавершённая тренировка — продолжите её." : "Выберите день и запишите свои результаты."}</p></div><button className={styles.textButton} onClick={() => navigate("plans")}>Все планы →</button></div>{active ? <button className={styles.startButton} onClick={() => navigate("workout")}>Продолжить: {active.title}</button> : activeProgram ? <div className={styles.actions}>{activeProgram.workouts.map(workout => <button key={workout.id} className={styles.secondaryButton} disabled={Boolean(busy)} onClick={() => void start(workout.id)}>День {workout.day}: {workout.title} →</button>)}</div> : <div className={styles.actions}><button className={styles.startButton} onClick={() => navigate("ai")}>Составить программу с AI</button><button className={styles.secondaryButton} onClick={() => navigate("plans")}>Создать стартовый план</button></div>}</section>
@@ -179,12 +202,12 @@ export default function Home() {
         <section className={styles.panel}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>В ПРОЦЕССЕ · {duration(Math.max(0, Math.floor((tick - new Date(active.startedAt).getTime()) / 1000)))}</p><h2>{active.title}</h2><p>{active.sets.length} записанных подходов</p></div></div><div className={styles.exerciseList}>{active.exercises.map((item, index) => <button className={`${styles.exercise} ${selected?.id === item.id ? styles.exerciseSelected : ""}`} key={item.id} disabled={Boolean(editingSet)} onClick={() => chooseExercise(item.id)}><span className={styles.exerciseNumber}>{index + 1}</span><span className={styles.exerciseInfo}><strong>{item.name}</strong><small>{item.sets} × {item.reps}{item.metric === "seconds" ? " сек" : " повт."} · {duration(item.restSeconds)} отдыха</small><small>Выполнено: {active.sets.filter(set => set.exerciseId === item.id).length} / {item.sets}</small></span></button>)}</div><div className={styles.actions}><button className={styles.startButton} disabled={Boolean(busy) || !active.sets.length} onClick={() => void close()}>Завершить тренировку</button><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => void close(true)}>Отменить тренировку</button></div></section>
         <section className={styles.panel}><div className={styles.panelHeader}><div><h2>{editingSet ? "Исправить подход" : "Записать подход"}</h2><p>{selected?.name}</p></div></div>{selected?.notes && <p className={styles.technique}>{selected.notes}</p>}<form className={styles.stack} onSubmit={event => { event.preventDefault(); void addSet(); }}>{selected?.metric === "seconds" ? <label>Длительность, секунды<input type="number" min={1} max={3600} required value={seconds} onChange={e => { setSeconds(e.target.value); pendingSet.current = null; }} /></label> : <div className={styles.formGrid}><label>Повторы<input type="number" min={1} max={1000} required value={reps} onChange={e => { setReps(e.target.value); pendingSet.current = null; }} /></label><label>Вес, кг<input type="number" min={0} max={1000} step="0.1" required value={weight} onChange={e => { setWeight(e.target.value); pendingSet.current = null; }} /></label></div>}<button className={styles.startButton} disabled={Boolean(busy) || !selected}>{busy === "set" ? "Сохраняем…" : editingSet ? "Сохранить исправление" : "+ Записать выполненный подход"}</button>{editingSet && <button type="button" className={styles.textButton} onClick={() => { setEditingSet(null); pendingSet.current = null; }}>Отмена редактирования</button>}</form>
         {restEnd && <div className={styles.restTimer} role="timer"><div><small>Отдых между подходами</small><strong>{remaining ? duration(remaining) : "Время отдыха закончилось"}</strong></div><button className={styles.textButton} onClick={() => { localStorage.removeItem(`rest:${active.id}`); setRestEnd(null); }}>Сбросить</button></div>}
-        <div className={styles.setList}>{active.sets.map((entry, i) => <div className={styles.setRow} key={entry.id}><span><strong>{i + 1}. {entry.name}</strong><small>{entry.durationSeconds ? `${entry.durationSeconds} сек` : `${entry.reps} повт. × ${number(entry.weight)} кг`}</small></span><div className={styles.actions}><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => edit(entry)}>Изменить</button><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => void perform("delete", async () => { await request(`/api/sessions/${active.id}/sets/${entry.id}`, "DELETE"); if (editingSet?.id === entry.id) setEditingSet(null); }, "Подход удалён.")}>Убрать</button></div></div>)}</div></section>
+        <div className={styles.setList}>{active.sets.map((entry, i) => <div className={styles.setRow} key={entry.id}><span><strong>{i + 1}. {entry.name}</strong><small>{entry.durationSeconds ? `${entry.durationSeconds} сек` : `${entry.reps} повт. × ${number(entry.weight)} кг`}</small></span><div className={styles.actions}><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => edit(entry)}>Изменить</button><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => void perform("delete", async () => { await request(`/api/sessions/${active.id}/sets/${entry.id}`, "DELETE"); setHistoryVersion(version => version + 1); if (editingSet?.id === entry.id) setEditingSet(null); }, "Подход удалён.")}>Убрать</button></div></div>)}</div></section>
       </div> : <section className={styles.panel}><h2>Сейчас нет активной тренировки</h2><p className={styles.subtitle}>Выберите день в своей программе.</p><button className={styles.startButton} onClick={() => navigate("plans")}>Перейти к программам</button></section>)}
-      {view === "history" && <WorkoutHistory key={historyVersion} date={date} openFeedback={openFeedback} />}
+      <WorkoutHistory visible={view === "history"} version={historyVersion} date={date} openFeedback={openFeedback} />
       {view === "plans" && <>
         {editor ? <WorkoutEditor key={editor.id} workout={editor} busy={Boolean(busy)} onClose={() => setEditor(null)} onSave={async body => { const ok = await perform("edit", async () => { await request(`/api/workouts/${editor.id}`, "PATCH", body); }, "Тренировка обновлена. История сохранена."); if (ok) setEditor(null); }} /> : <>
-        <section className={styles.panel}><div className={styles.panelHeader}><h2>Мои программы</h2><button className={styles.textButton} onClick={() => setArchive(value => !value)}>{archive ? "Активные планы" : "Архив"}</button></div><form className={styles.actions} onSubmit={event => { event.preventDefault(); void perform("create", async () => { await request("/api/programs", "POST", { name: newName }); }, "Стартовая программа создана. Можно настроить упражнения."); }}><label className={styles.grow}>Название стартового плана<input required minLength={2} maxLength={80} value={newName} onChange={e => setNewName(e.target.value)} /></label><button className={styles.secondaryButton} disabled={Boolean(busy)}>Создать шаблон</button><button type="button" className={styles.startButton} onClick={() => navigate("ai")}>Создать с AI ✦</button></form></section>
+        <section className={styles.panel}><div className={styles.panelHeader}><h2>Мои программы</h2><button className={styles.textButton} onClick={() => setArchive(value => !value)}>{archive ? "Активные планы" : "Архив"}</button></div><form className={styles.actions} onSubmit={event => { event.preventDefault(); void createStarterProgram(); }}><label className={styles.grow}>Название стартового плана<input required minLength={2} maxLength={80} value={newName} onChange={e => setNewName(e.target.value)} /></label><button className={styles.secondaryButton} disabled={Boolean(busy)}>{busy === "create" ? "Сохраняем…" : "Создать шаблон"}</button><button type="button" className={styles.startButton} onClick={() => navigate("ai")}>Создать с AI ✦</button></form></section>
         {data.programs.filter(program => Boolean(program.archivedAt) === archive).map(program => <section className={styles.panel} key={program.id}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>{program.id === data.user.activeProgramId ? "АКТИВНАЯ ПРОГРАММА" : `СОЗДАНА ${date(program.createdAt)}`}</p><h2>{program.name}</h2><p>{program.data?.summary}</p></div><div className={styles.actions}>{archive ? <button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={() => void programAction(program.id, "restore")}>Восстановить</button> : <><button className={styles.textButton} disabled={Boolean(busy) || program.id === data.user.activeProgramId} onClick={() => void programAction(program.id, "activate")}>Выбрать активной</button><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => void programAction(program.id, "archive")}>В архив</button></>}</div></div>{program.workouts.map(workout => <details className={styles.dayCard} key={workout.id}><summary><span className={styles.badge}>ДЕНЬ {workout.day}</span><strong>{workout.title}</strong><small>{workout.exercises.length} упражнений</small></summary><div className={styles.historyBody}>{workout.exercises.map(item => <div className={styles.planExercise} key={item.id}><strong>{item.name}</strong><span>{item.sets} × {item.reps}{item.metric === "seconds" ? " сек" : ""} · отдых {duration(item.restSeconds)}</span><small>{item.notes}</small></div>)}{!archive && <div className={styles.actions}><button className={styles.startButton} disabled={Boolean(busy) || Boolean(active)} onClick={() => void start(workout.id)}>Начать тренировку →</button><button className={styles.secondaryButton} onClick={() => setEditor(workout)}>Изменить упражнения</button></div>}</div></details>)}{program.data?.safetyNote && <p className={styles.safetyNote}>{program.data.safetyNote}</p>}</section>)}
         {!data.programs.some(program => Boolean(program.archivedAt) === archive) && <p className={styles.emptyState}>{archive ? "Архив пока пуст." : "Программ пока нет. Создайте стартовый шаблон или сгенерируйте персональную программу."}</p>}
         </>}
@@ -220,36 +243,56 @@ export default function Home() {
 
 
 type HistoryPage = { sessions: Session[]; nextCursor: string | null };
+type HistoryRequest = { cursor: string | null; version: number };
+type HistoryResult = HistoryPage & { target: HistoryRequest | null; version: number; error: string };
 
-function WorkoutHistory({ date, openFeedback }: { date: (value: string) => string; openFeedback: (session: Session) => void }) {
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [page, setPage] = useState<{ cursor: string | null }>({ cursor: null });
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+function WorkoutHistory({ visible, version, date, openFeedback }: {
+  visible: boolean; version: number; date: (value: string) => string; openFeedback: (session: Session) => void;
+}) {
+  const [page, setPage] = useState<HistoryRequest | null>(null);
+  const [result, setResult] = useState<HistoryResult | null>(null);
+  const target = page?.version === version ? page : null;
+  const settled = result?.version === version && result.target === target;
+  const loading = !settled;
+  const error = settled ? result.error : "";
+  const sessions = result?.sessions ?? [];
+  const nextCursor = result?.nextCursor;
+
   useEffect(() => {
+    if (!visible || settled) return;
     let live = true;
-    const suffix = page.cursor ? `?cursor=${encodeURIComponent(page.cursor)}` : "";
-    request<HistoryPage>(`/api/sessions${suffix}`).then(result => {
+    queueMicrotask(async () => {
       if (!live) return;
-      setSessions(previous => page.cursor ? [...previous, ...result.sessions] : result.sessions);
-      setNextCursor(result.nextCursor);
-    }).catch(() => {
-      if (live) setError("Не удалось загрузить историю тренировок.");
-    }).finally(() => {
-      if (live) setLoading(false);
+      const cursor = target?.cursor;
+      const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      try {
+        const next = await request<HistoryPage>(`/api/sessions${suffix}`);
+        if (!live) return;
+        setResult({
+          ...next,
+          sessions: cursor ? [...(result?.sessions ?? []), ...next.sessions] : next.sessions,
+          target, version, error: "",
+        });
+      } catch {
+        if (!live) return;
+        setResult({
+          sessions: result?.sessions ?? [], nextCursor: result?.nextCursor ?? null,
+          target, version, error: "Не удалось загрузить историю тренировок.",
+        });
+      }
     });
     return () => { live = false; };
-  }, [page]);
+  }, [result, settled, target, version, visible]);
 
   function loadPage(cursor: string | null) {
-    setError("");
-    setLoading(true);
-    setPage({ cursor });
+    setPage({ cursor, version });
   }
 
-  return <section className={styles.panel}>
-    <div className={styles.panelHeader}><div><h2>Ваш журнал</h2><p>Результаты остаются здесь после завершения или отмены сессии.</p></div></div>
+  return <section hidden={!visible} className={styles.panel}>
+    <div className={styles.panelHeader}>
+      <div><h2>Ваш журнал</h2><p>Результаты остаются здесь после завершения или отмены сессии.</p></div>
+      {!loading && !error && <button className={styles.textButton} onClick={() => loadPage(null)}>Обновить историю</button>}
+    </div>
     {!loading && !error && !sessions.length && <p className={styles.emptyState}>Тренировок пока нет. Начните первую из своего плана.</p>}
     {sessions.map(session => <details className={styles.historyCard} key={session.id}>
       <summary>
@@ -264,7 +307,7 @@ function WorkoutHistory({ date, openFeedback }: { date: (value: string) => strin
       </div>
     </details>)}
     {loading && <p role="status">Загружаем историю…</p>}
-    {error && <div role="alert"><p>{error}</p><button className={styles.secondaryButton} onClick={() => loadPage(page.cursor)}>Попробовать снова</button></div>}
+    {error && <div role="alert"><p>{error}</p><button className={styles.secondaryButton} onClick={() => loadPage(target?.cursor ?? null)}>Попробовать снова</button></div>}
     {!loading && !error && nextCursor && <button className={styles.secondaryButton} onClick={() => loadPage(nextCursor)}>Загрузить ещё</button>}
   </section>;
 }

@@ -39,6 +39,10 @@ test("all program days and the timed workout journal work on desktop and mobile"
   await page.getByRole("button", { name: "Попробовать снова" }).click();
   await expect(page.getByText("Тренировок пока нет.", { exact: false })).toBeVisible();
   await page.getByRole("link", { name: "Мои планы", exact: true }).click();
+  await page.getByRole("link", { name: "История", exact: true }).click();
+  await expect(page.getByText("Тренировок пока нет.", { exact: false })).toBeVisible();
+  expect(historyReads).toBe(2);
+  await page.getByRole("link", { name: "Мои планы", exact: true }).click();
   await expect(page.getByText("ДЕНЬ 7", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const day = page.locator("details").filter({ hasText: "ДЕНЬ 7" });
@@ -129,4 +133,32 @@ test("registration opens the questionnaire at first login and answers can be edi
   await page.getByRole("button", { name: "Сохранить анкету" }).click();
   await expect(page.getByRole("heading", { name: "Персональная программа" })).toBeVisible();
   expect(questionnaire).toMatchObject({ limitationStatus: "none", limitations: "" });
+});
+
+test("a saved starter program appears immediately with its workouts", async ({ page }) => {
+  let dashboardReads = 0;
+  await page.route("**/api/me", route => {
+    if (++dashboardReads > 1) return route.fulfill({ status: 503, json: { error: "Dashboard temporarily unavailable" } });
+    return route.fulfill({ json: {
+      user: { name: "Спортсмен", weeklyGoal: 3, timezone: "Europe/Moscow", activeProgramId: null, onboardingRequired: false, questionnaire: null },
+      programs: [], active: null, aiConfigured: false, demo: false,
+      stats: { total: 0, weekCount: 0, monthCount: 0, weekVolume: 0, days: [] },
+    } });
+  });
+  const title = "Мой тестовый план";
+  await page.route("**/api/programs", route => {
+    expect(route.request().postDataJSON()).toEqual({ name: title });
+    return route.fulfill({ status: 201, json: {
+      programId: "saved-plan",
+      savedProgram: { id: "saved-plan", name: title, archivedAt: null, createdAt: new Date().toISOString(),
+        workouts: [{ id: "saved-workout", day: 1, title: "Всё тело", focus: "Подготовка", exercises: [] }] },
+    } });
+  });
+  await page.goto("/#plans");
+  await page.getByLabel("Название стартового плана").fill(title);
+  await page.getByRole("button", { name: "Создать шаблон" }).click();
+  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  await expect(page.getByText("АКТИВНАЯ ПРОГРАММА")).toBeVisible();
+  await expect(page.getByText("Всё тело")).toBeVisible();
+  expect(dashboardReads).toBe(1);
 });

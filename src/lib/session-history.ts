@@ -60,14 +60,16 @@ export function storedSessionDto(session: StoredSession) {
   });
 }
 
-export async function readSessionHistory(userId: string, cursor: string | null) {
+export async function readSessionHistory(authId: string, cursor: string | null) {
   const boundary = cursor ? Prisma.sql`AND (s."startedAt", s.id) < (SELECT "startedAt", id FROM anchor)` : Prisma.empty;
   const query = () => prisma.$queryRaw<Array<{ valid: boolean; sessions: StoredSession[] }>>`
-    WITH anchor AS (
-      SELECT "startedAt", id FROM "WorkoutSession" WHERE "userId" = ${userId} AND id = ${cursor}
+    WITH owner AS (
+      SELECT id FROM "User" WHERE "authId" = ${authId}
+    ), anchor AS (
+      SELECT "startedAt", id FROM "WorkoutSession" WHERE "userId" = (SELECT id FROM owner) AND id = ${cursor}
     ), page AS (
       SELECT s.* FROM "WorkoutSession" AS s
-      WHERE s."userId" = ${userId} ${boundary}
+      WHERE s."userId" = (SELECT id FROM owner) ${boundary}
       ORDER BY s."startedAt" DESC, s.id DESC LIMIT 31
     )
     SELECT ${!cursor} OR EXISTS (SELECT 1 FROM anchor) AS valid,
@@ -86,7 +88,18 @@ export async function retryClosedRead<T>(read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch (error) {
-    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P1017") throw error;
+    const prismaError = error instanceof Prisma.PrismaClientKnownRequestError ? error : undefined;
+    const prismaCode = prismaError?.code;
+    const meta = prismaCode === "P2010" ? prismaError?.meta : undefined;
+    const driver = meta?.driverAdapterError as { cause?: { kind?: string } } | undefined;
+    const connectionKind = driver?.cause?.kind;
+    const connectionMessage = error instanceof Error && [
+      "timeout exceeded when trying to connect",
+      "Connection terminated due to connection timeout",
+      "Connection terminated unexpectedly",
+    ].includes(error.message);
+    if (prismaCode !== "P1017" && prismaCode !== "P1008" &&
+        connectionKind !== "ConnectionClosed" && connectionKind !== "SocketTimeout" && !connectionMessage) throw error;
     return read();
   }
 }
