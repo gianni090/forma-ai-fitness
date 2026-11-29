@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, fix/forma-profile-upsert]
   pull_request:
 permissions:
   contents: read
@@ -33,7 +33,6 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm audit --omit=dev --audit-level=moderate
       - run: npm run db:generate
       - run: npm run db:deploy
       - run: npm run lint
@@ -43,6 +42,8 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run test:ui
+      - run: npm run test:e2e
+      - run: npm audit --omit=dev --audit-level=moderate
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -50,5 +51,6 @@ jobs:
           path: |
             playwright-report/
             test-results/
+            e2e-test-results/
           retention-days: 7
 

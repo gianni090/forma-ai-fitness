@@ -112,7 +112,7 @@ test("registration opens the questionnaire at first login and answers can be edi
     return route.fulfill({ json: { questionnaire } });
   });
   await page.goto("/#ai");
-  await page.getByRole("button", { name: "Создать аккаунт", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Создайте аккаунт" })).toBeVisible();
   await page.getByLabel("Имя", { exact: true }).fill("Спортсмен");
   await page.getByLabel("Email", { exact: true }).fill("test@example.com");
   await page.getByLabel("Пароль", { exact: true }).fill("local-test-password");

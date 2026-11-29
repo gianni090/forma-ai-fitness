@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
-import { prisma } from "./prisma";
-import { persistProgram } from "./program-persistence";
+import { prisma, retryConnectionRead } from "./prisma";
+import { savedProgramDto, type SavedProgramRow } from "./program-persistence";
 import { ApiError } from "./errors";
 import { type GeneratedProgram, type Questionnaire, type TrainingContext, inputHash, aiConfig } from "./ai";
 import { feedbackSchema, setLogSchema } from "./validation";
@@ -113,38 +113,64 @@ export async function saveFeedback(userId: string, input: unknown) {
   });
 }
 export async function trainingContext(userId: string): Promise<TrainingContext> {
-  const [sessions, feedback] = await Promise.all([
-    prisma.workoutSession.findMany({ where: { userId, finishedAt: { not: null } }, take: 10, orderBy: { finishedAt: "desc" }, include: sessionInclude }),
-    prisma.feedback.findMany({ where: { userId }, take: 10, orderBy: { createdAt: "desc" }, select: { rating: true, effort: true, notes: true } }),
-  ]);
-  return { workouts: sessions.map(session => ({ date: session.finishedAt!.toISOString(), sets: session.exercises.reduce((sum, item) => sum + item.sets.length, 0), volume: session.exercises.reduce((sum, item) => sum + item.sets.reduce((n, set) => n + set.reps * Number(set.weight), 0), 0) })), feedback };
+  const [context] = await retryConnectionRead(() => prisma.$queryRaw<TrainingContext[]>`
+    WITH recent AS (
+      SELECT id, "finishedAt" FROM "WorkoutSession"
+      WHERE "userId" = ${userId} AND "finishedAt" IS NOT NULL
+      ORDER BY "finishedAt" DESC LIMIT 10
+    )
+    SELECT COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'date', r."finishedAt" AT TIME ZONE 'UTC', 'sets', totals.sets, 'volume', totals.volume
+      ) ORDER BY r."finishedAt" DESC)
+      FROM recent r
+      CROSS JOIN LATERAL (
+        SELECT count(*) AS sets, COALESCE(sum(l.reps * l.weight), 0) AS volume
+        FROM "SessionExercise" e JOIN "SetLog" l ON l."sessionExerciseId" = e.id
+        WHERE e."sessionId" = r.id
+      ) totals
+    ), '[]'::jsonb) AS workouts, COALESCE((
+      SELECT jsonb_agg(jsonb_build_object('rating', f.rating, 'effort', f.effort, 'notes', f.notes) ORDER BY f."createdAt" DESC)
+      FROM (SELECT rating, effort, notes, "createdAt" FROM "Feedback" WHERE "userId" = ${userId}
+            ORDER BY "createdAt" DESC LIMIT 10) f
+    ), '[]'::jsonb) AS feedback
+  `);
+  return {
+    ...context,
+    workouts: context.workouts.map(workout => ({ ...workout, date: new Date(workout.date).toISOString() })),
+  };
 }
-async function consume(tx: Prisma.TransactionClient, key: string, max: number, resetAt: Date) {
-  const current = await tx.rateLimit.findUnique({ where: { key } });
-  const live = current && current.resetAt > new Date();
-  if (live && current.count >= max) throw new ApiError(429, "Лимит генераций исчерпан. Повторите позже.", "quota_exceeded");
-  await tx.rateLimit.upsert({ where: { key }, update: live ? { count: { increment: 1 } } : { count: 1, resetAt }, create: { key, count: 1, resetAt } });
-}
+
 export async function reserveGeneration(userId: string, input: Questionnaire, requestId: string) {
-  const config = aiConfig();
-  return locked(userId, async tx => {
-    const previous = await tx.aiRun.findUnique({ where: { requestKey: `${userId}:${requestId}` } });
-    if (previous?.status === "completed") return previous;
-    if (previous?.status === "running") throw new ApiError(409, previous.createdAt.getTime() < Date.now() - 130_000 ? "Предыдущая попытка прервалась. Повторите генерацию." : "Эта программа ещё создаётся. Подождите.", previous.createdAt.getTime() < Date.now() - 130_000 ? "ai_expired" : "ai_running");
-    if (previous) throw new ApiError(409, "Предыдущая попытка завершилась ошибкой. Начните новую генерацию.");
-    const running = await tx.aiRun.findFirst({ where: { userId, status: "running", createdAt: { gt: new Date(Date.now() - 130_000) } } });
-    if (running) throw new ApiError(409, "Дождитесь завершения текущей генерации.", "ai_running");
-    const daily = Math.min(100, Math.max(1, Number(process.env.AI_DAILY_LIMIT) || 10));
-    const midnight = new Date(); midnight.setUTCHours(24, 0, 0, 0);
-    await consume(tx, `${userId}:ai:minute`, 5, new Date(Date.now() + 60_000));
-    await consume(tx, `${userId}:ai:day`, daily, midnight);
-    return tx.aiRun.create({ data: { userId, ...config, requestKey: `${userId}:${requestId}`, inputHash: inputHash(input), status: "running", latencyMs: 0 } });
-  });
+  const { provider, model } = aiConfig();
+  const daily = Math.min(100, Math.max(1, Math.trunc(Number(process.env.AI_DAILY_LIMIT)) || 10));
+  const requestKey = `${userId}:${requestId}`;
+  const [run] = await prisma.$queryRaw<Array<{
+    status: string; id: string; programId: string | null; output: Prisma.JsonValue;
+  }>>`
+    SELECT decision AS status, run_id AS id, program_id AS "programId", output
+    FROM public.forma_reserve_generation(${userId}, ${requestKey}, ${inputHash(input)}, ${provider}, ${model}, ${daily}::integer)
+  `;
+  switch (run.status) {
+    case "completed":
+    case "running":
+      return run;
+    case "quota":
+      throw new ApiError(429, "Лимит генераций исчерпан. Повторите позже.", "quota_exceeded");
+    case "busy":
+      throw new ApiError(409, "Эта программа ещё создаётся. Подождите.", "ai_running");
+    case "expired":
+      throw new ApiError(409, "Предыдущая попытка прервалась. Повторите генерацию.", "ai_expired");
+    default:
+      throw new ApiError(409, "Предыдущая попытка завершилась ошибкой. Начните новую генерацию.");
+  }
 }
+
 export async function completeGeneration(userId: string, runId: string, result: { program: GeneratedProgram; provider: string; latencyMs: number }) {
-  return locked(userId, async tx => {
-    const program = await persistProgram(tx, userId, result.program, result.provider);
-    await tx.aiRun.update({ where: { id: runId }, data: { status: "completed", output: result.program as unknown as Prisma.InputJsonValue, latencyMs: result.latencyMs, programId: program.id } });
-    return program;
-  });
+  const [saved] = await prisma.$queryRaw<SavedProgramRow[]>`
+    SELECT id, (created_at AT TIME ZONE 'UTC')::text AS "createdAt", workouts
+    FROM public.forma_complete_generation(${userId}, ${runId}, ${JSON.stringify(result.program)}::jsonb, ${result.provider}, ${result.latencyMs}::integer)
+  `;
+  if (!saved) throw new ApiError(409, "Эта попытка генерации уже завершена.");
+  return savedProgramDto(saved, result.program);
 }

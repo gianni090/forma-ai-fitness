@@ -1,6 +1,5 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { AuthPanel } from "@/components/AuthPanel";
 import { FitnessQuestionnaireForm } from "@/components/FitnessQuestionnaireForm";
 import { WorkoutEditor } from "@/components/WorkoutEditor";
@@ -16,7 +15,6 @@ const number = (value: number) => new Intl.NumberFormat("ru-RU", { maximumFracti
 const duration = (seconds: number) => seconds >= 60 ? `${Math.floor(seconds / 60)} мин${seconds % 60 ? ` ${seconds % 60} сек` : ""}` : `${seconds} сек`;
 
 export default function Home() {
-  const router = useRouter();
   const [data, setData] = useState<DashboardData | null>(null);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [view, setView] = useState<View>("overview"); const [loading, setLoading] = useState(true);
@@ -66,7 +64,10 @@ export default function Home() {
   }, [refresh]);
   useEffect(() => { let live = true; queueMicrotask(() => { if (live) void load(); }); return () => { live = false; }; }, [load]);
   useEffect(() => {
-    const onHash = () => { const next = window.location.hash.slice(1); if (views.some(item => item.id === next)) setView(next as View); };
+    const onHash = () => {
+      const hash = window.location.hash.slice(1);
+      setView(views.find(item => item.id === hash)?.id ?? "overview");
+    };
     queueMicrotask(onHash); window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -77,7 +78,11 @@ export default function Home() {
     catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось выполнить действие."); return false; }
     finally { actionLock.current = false; setBusy(""); }
   }
-  function navigate(next: View) { setView(next); router.push(`#${next}`, { scroll: false }); }
+  function navigate(next: View) {
+    const hash = `#${next}`;
+    if (window.location.hash !== hash) window.history.pushState(null, "", hash);
+    setView(next);
+  }
   function showSavedProgram(program: Program) {
     setData(current => current && {
       ...current,
@@ -134,7 +139,7 @@ export default function Home() {
         pendingAi.current = null;
         navigate("plans");
       }
-      catch (error) { if (error instanceof RequestError && error.status !== 0 && error.code !== "ai_running") pendingAi.current = null; throw error; }
+      catch (error) { if (error instanceof RequestError && error.status !== 0 && error.code !== "ai_running" && error.code !== "server_error") pendingAi.current = null; throw error; }
     }, "Персональная программа создана и выбрана активной.", false);
   }
   async function saveQuestionnaire(questionnaire: FitnessQuestionnaire) {
@@ -170,7 +175,23 @@ export default function Home() {
       setBusy("");
     }
   }
-  async function programAction(id: string, action: string, name?: string) { await perform("program", async () => { await request(`/api/programs/${id}`, "PATCH", { action, ...(name ? { name } : {}) }); }, "Программа обновлена."); }
+  async function programAction(id: string, action: "activate" | "archive" | "restore") {
+    const confirmations = {
+      activate: "Программа выбрана активной.",
+      archive: "Программа перемещена в архив.",
+      restore: "Программа восстановлена.",
+    };
+    await perform("program", async () => {
+      const result = await request<{ program: Pick<Program, "name" | "archivedAt">; activeProgramId: string | null }>(
+        `/api/programs/${encodeURIComponent(id)}`, "PATCH", { action },
+      );
+      setData(current => current && {
+        ...current,
+        user: { ...current.user, activeProgramId: result.activeProgramId },
+        programs: current.programs.map(program => program.id === id ? { ...program, ...result.program } : program),
+      });
+    }, confirmations[action], false);
+  }
 
   if (loading && !data) return <main className={styles.authShell}><section className={styles.authCard}><h1>Forma</h1><p role="status">Загружаем ваш дневник…</p></section></main>;
   if (auth) return <AuthPanel initialMessage={setup} onAuthenticated={() => void load()} />;

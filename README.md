@@ -120,6 +120,8 @@ DATABASE_URL="postgresql://.../forma_test" DIRECT_URL="postgresql://.../forma_te
 
 На Windows задайте эти переменные через PowerShell или в отдельном окружении. Тесты создают и удаляют фикстуры, включая демо-пользователя; не используйте рабочую базу.
 
+Сквозные тесты запускаются командой `npm run test:e2e`. Задайте `INTEGRATION_TESTS=true` и укажите отдельную PostgreSQL на `localhost` с именем базы, оканчивающимся на `_test`. Сначала примените миграции из предыдущего блока и установите Chromium через `npx playwright install chromium`. Тест сам запускает Next.js на порту 3100 и тестовые HTTP-сервисы подтверждения почты и AI на порту 3101. Используйте пустую тестовую базу: сценарии сохраняют тестовые аккаунты и тренировки. В GitHub Actions сквозные проверки запускаются при push в `main`, в ветку исправлений и для pull request.
+
 Проверка RLS использует PostgreSQL-роли `pg_read_all_data` и `pg_write_all_data`; тестовое подключение должно иметь право `SET ROLE` для них. Пользователь PostgreSQL из `docker-compose.yml` и CI имеет необходимые права.
 
 ## Production

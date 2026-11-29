@@ -4,7 +4,7 @@ import { request } from "@/lib/client";
 import styles from "@/app/page.module.css";
 type Mode = "signin" | "signup" | "forgot" | "reset";
 export function AuthPanel({ onAuthenticated, reset = false, initialMessage = "" }: { onAuthenticated: () => void; reset?: boolean; initialMessage?: string }) {
-  const [mode, setMode] = useState<Mode>(reset ? "reset" : "signin");
+  const [mode, setMode] = useState<Mode>(reset ? "reset" : initialMessage ? "signin" : "signup");
   const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [name, setName] = useState("");
   const [busy, setBusy] = useState(false); const [message, setMessage] = useState(initialMessage);
   async function submit(event: FormEvent) {
