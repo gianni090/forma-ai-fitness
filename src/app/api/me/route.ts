@@ -2,6 +2,7 @@ import { requireUser } from "@/lib/auth";
 import { readDashboard } from "@/lib/dashboard";
 import { json, errorResponse } from "@/lib/errors";
 import { computeStats } from "@/lib/stats";
+import { fitnessQuestionnaireSchema, questionnaireSchema } from "@/lib/questionnaire";
 
 export async function GET() {
   let step = "profile";
@@ -12,8 +13,16 @@ export async function GET() {
     step = "dashboard";
     const { programs, active, recent, total } = await readDashboard(user.id, since);
 
+    const savedQuestionnaire = fitnessQuestionnaireSchema.safeParse(user.questionnaire);
     return json({
-      user: { name: user.name, weeklyGoal: user.weeklyGoal, timezone: user.timezone, questionnaire: user.questionnaire, activeProgramId: user.activeProgramId },
+      user: {
+        name: user.name,
+        weeklyGoal: user.weeklyGoal,
+        timezone: user.timezone,
+        activeProgramId: user.activeProgramId,
+        onboardingRequired: !savedQuestionnaire.success,
+        questionnaire: savedQuestionnaire.success ? savedQuestionnaire.data : questionnaireSchema.safeParse(user.questionnaire).data ?? null,
+      },
       programs,
       active,
       stats: { ...computeStats(recent, now, user.timezone), total },

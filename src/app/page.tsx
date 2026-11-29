@@ -2,16 +2,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AuthPanel } from "@/components/AuthPanel";
+import { FitnessQuestionnaireForm } from "@/components/FitnessQuestionnaireForm";
 import { WorkoutEditor } from "@/components/WorkoutEditor";
 import { request, RequestError } from "@/lib/client";
 import type { DashboardData, Session, SetEntry, Workout } from "@/lib/types";
-import type { Questionnaire } from "@/lib/ai";
+import type { FitnessQuestionnaire } from "@/lib/questionnaire";
 import styles from "./page.module.css";
 
 type View = "overview" | "workout" | "history" | "plans" | "ai" | "profile";
 const views: Array<{ id: View; name: string; icon: string }> = [{ id: "overview", name: "Обзор", icon: "⌂" }, { id: "workout", name: "Тренировка", icon: "◉" }, { id: "history", name: "История", icon: "◷" }, { id: "plans", name: "Мои планы", icon: "▦" }, { id: "ai", name: "AI-тренер", icon: "✦" }, { id: "profile", name: "Профиль", icon: "○" }];
-const equipment = ["Без оборудования", "Гантели", "Штанга", "Тренажёры"] as const;
-const initialQuestionnaire: Questionnaire = { goal: "muscle", level: "beginner", daysPerWeek: 3, durationMinutes: 45, equipment: ["Гантели"], limitations: "" };
 const number = (value: number) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(value);
 const duration = (seconds: number) => seconds >= 60 ? `${Math.floor(seconds / 60)} мин${seconds % 60 ? ` ${seconds % 60} сек` : ""}` : `${seconds} сек`;
 
@@ -25,7 +24,7 @@ export default function Home() {
   const [tick, setTick] = useState(() => Date.now()); const [restEnd, setRestEnd] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState(""); const [reps, setReps] = useState("8"); const [weight, setWeight] = useState("0"); const [seconds, setSeconds] = useState("30");
   const [editingSet, setEditingSet] = useState<SetEntry | null>(null); const pendingSet = useRef<string | null>(null); const pendingAi = useRef<string | null>(null);
-  const [questionnaire, setQuestionnaire] = useState<Questionnaire>(initialQuestionnaire);
+  const [editingQuestionnaire, setEditingQuestionnaire] = useState(false);
   const [editor, setEditor] = useState<Workout | null>(null); const [newName, setNewName] = useState("Мой стартовый план"); const [archive, setArchive] = useState(false);
   const [profile, setProfile] = useState({ name: "", weeklyGoal: 3, timezone: "Europe/Moscow" });
   const [feedbackSession, setFeedbackSession] = useState<Session | null>(null);
@@ -37,13 +36,13 @@ export default function Home() {
       next.active = (await request<{ session: Session }>("/api/sessions", "POST", {})).session;
     }
     setData(next); setHistoryVersion(version => version + 1); setAuth(false); setSetup("");
-    if (initial) { setProfile({ name: next.user.name, weeklyGoal: next.user.weeklyGoal, timezone: next.user.timezone }); if (next.user.questionnaire) setQuestionnaire(next.user.questionnaire); }
+    if (initial) setProfile({ name: next.user.name, weeklyGoal: next.user.weeklyGoal, timezone: next.user.timezone });
     if (next.active) {
       const saved = Number(localStorage.getItem(`rest:${next.active.id}`));
       if (saved && saved > Date.now() && saved < Date.now() + 300_000) setRestEnd(saved);
     }
     return next;
-  }, [setProfile, setQuestionnaire]);
+  }, [setProfile]);
   const load = useCallback(async () => {
     try { await refresh(true); }
     catch (error) {
@@ -100,15 +99,64 @@ export default function Home() {
   async function generate() {
     pendingAi.current ??= crypto.randomUUID();
     await perform("ai", async () => {
-      try { await request("/api/ai/program", "POST", { ...questionnaire, requestId: pendingAi.current }); pendingAi.current = null; navigate("plans"); }
+      try { await request("/api/ai/program", "POST", { requestId: pendingAi.current }); pendingAi.current = null; navigate("plans"); }
       catch (error) { if (error instanceof RequestError && error.status !== 0 && error.code !== "ai_running") pendingAi.current = null; throw error; }
     }, "Персональная программа создана и выбрана активной.");
+  }
+  async function saveQuestionnaire(questionnaire: FitnessQuestionnaire) {
+    const result = await request<{ questionnaire: FitnessQuestionnaire }>("/api/profile/questionnaire", "PUT", questionnaire);
+    setData(current => current && {
+      ...current,
+      user: { ...current.user, questionnaire: result.questionnaire, onboardingRequired: false },
+    });
+    pendingAi.current = null;
+    setEditingQuestionnaire(false);
+    setMessage("Анкета тренировок сохранена.");
+  }
+  function editQuestionnaire() {
+    setEditingQuestionnaire(true);
+    navigate("ai");
+  }
+  async function signOut() {
+    if (actionLock.current) return;
+    actionLock.current = true;
+    setBusy("logout");
+    setMessage("");
+    try {
+      await request("/api/auth", "POST", { mode: "signout" });
+      setData(null);
+      setAuth(true);
+      setFeedbackSession(null);
+      setEditingQuestionnaire(false);
+      pendingAi.current = null;
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось выйти.");
+    } finally {
+      actionLock.current = false;
+      setBusy("");
+    }
   }
   async function programAction(id: string, action: string, name?: string) { await perform("program", async () => { await request(`/api/programs/${id}`, "PATCH", { action, ...(name ? { name } : {}) }); }, "Программа обновлена."); }
 
   if (loading && !data) return <main className={styles.authShell}><section className={styles.authCard}><h1>Forma</h1><p role="status">Загружаем ваш дневник…</p></section></main>;
   if (auth) return <AuthPanel initialMessage={setup} onAuthenticated={() => void load()} />;
   if (!data) return <main className={styles.authShell}><section className={styles.authCard}><h1>Forma</h1><p className={styles.notice} role="alert">{setup || "Не удалось загрузить данные."}</p><button className={styles.startButton} onClick={() => void load()}>Попробовать снова</button></section></main>;
+  if (data.user.onboardingRequired) {
+    return <main className={styles.authShell}>
+      <section className={`${styles.authCard} ${styles.questionnaireCard}`}>
+        <div className={styles.brand}><span className={styles.brandMark}>↗</span>Forma</div>
+        <h1>Анкета тренировок</h1>
+        <p className={styles.subtitle}>Расскажи о своём опыте и ограничениях. По этим ответам Forma подберёт упражнения и нагрузку для персонального плана. Ответы можно изменить в профиле.</p>
+        <FitnessQuestionnaireForm
+          initial={data.user.questionnaire}
+          onSave={saveQuestionnaire}
+          onSignOut={data.demo ? undefined : signOut}
+          signingOut={busy === "logout"}
+        />
+        {message && <p className={styles.notice} role="alert">{message}</p>}
+      </section>
+    </main>;
+  }
   const active = data.active; const selected = active?.exercises.find(item => item.id === selectedId) || active?.exercises[0];
   const activeProgram = data.programs.find(item => item.id === data.user.activeProgramId && !item.archivedAt);
   const date = (value: string) => new Date(value).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: data.user.timezone });
@@ -136,13 +184,36 @@ export default function Home() {
       {view === "history" && <WorkoutHistory key={historyVersion} date={date} openFeedback={openFeedback} />}
       {view === "plans" && <>
         {editor ? <WorkoutEditor key={editor.id} workout={editor} busy={Boolean(busy)} onClose={() => setEditor(null)} onSave={async body => { const ok = await perform("edit", async () => { await request(`/api/workouts/${editor.id}`, "PATCH", body); }, "Тренировка обновлена. История сохранена."); if (ok) setEditor(null); }} /> : <>
-        <section className={styles.panel}><div className={styles.panelHeader}><h2>Мои программы</h2><button className={styles.textButton} onClick={() => setArchive(value => !value)}>{archive ? "Активные планы" : "Архив"}</button></div><form className={styles.actions} onSubmit={event => { event.preventDefault(); void perform("create", async () => { await request("/api/programs", "POST", { name: newName }); }, "Стартовая программа создана. Можно настроить упражнения."); }}><label className={styles.grow}>Название стартового плана<input required minLength={2} maxLength={80} value={newName} onChange={e => setNewName(e.target.value)} /></label><button className={styles.secondaryButton} disabled={Boolean(busy)}>Создать</button><button type="button" className={styles.startButton} onClick={() => navigate("ai")}>Создать с AI ✦</button></form></section>
+        <section className={styles.panel}><div className={styles.panelHeader}><h2>Мои программы</h2><button className={styles.textButton} onClick={() => setArchive(value => !value)}>{archive ? "Активные планы" : "Архив"}</button></div><form className={styles.actions} onSubmit={event => { event.preventDefault(); void perform("create", async () => { await request("/api/programs", "POST", { name: newName }); }, "Стартовая программа создана. Можно настроить упражнения."); }}><label className={styles.grow}>Название стартового плана<input required minLength={2} maxLength={80} value={newName} onChange={e => setNewName(e.target.value)} /></label><button className={styles.secondaryButton} disabled={Boolean(busy)}>Создать шаблон</button><button type="button" className={styles.startButton} onClick={() => navigate("ai")}>Создать с AI ✦</button></form></section>
         {data.programs.filter(program => Boolean(program.archivedAt) === archive).map(program => <section className={styles.panel} key={program.id}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>{program.id === data.user.activeProgramId ? "АКТИВНАЯ ПРОГРАММА" : `СОЗДАНА ${date(program.createdAt)}`}</p><h2>{program.name}</h2><p>{program.data?.summary}</p></div><div className={styles.actions}>{archive ? <button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={() => void programAction(program.id, "restore")}>Восстановить</button> : <><button className={styles.textButton} disabled={Boolean(busy) || program.id === data.user.activeProgramId} onClick={() => void programAction(program.id, "activate")}>Выбрать активной</button><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => void programAction(program.id, "archive")}>В архив</button></>}</div></div>{program.workouts.map(workout => <details className={styles.dayCard} key={workout.id}><summary><span className={styles.badge}>ДЕНЬ {workout.day}</span><strong>{workout.title}</strong><small>{workout.exercises.length} упражнений</small></summary><div className={styles.historyBody}>{workout.exercises.map(item => <div className={styles.planExercise} key={item.id}><strong>{item.name}</strong><span>{item.sets} × {item.reps}{item.metric === "seconds" ? " сек" : ""} · отдых {duration(item.restSeconds)}</span><small>{item.notes}</small></div>)}{!archive && <div className={styles.actions}><button className={styles.startButton} disabled={Boolean(busy) || Boolean(active)} onClick={() => void start(workout.id)}>Начать тренировку →</button><button className={styles.secondaryButton} onClick={() => setEditor(workout)}>Изменить упражнения</button></div>}</div></details>)}{program.data?.safetyNote && <p className={styles.safetyNote}>{program.data.safetyNote}</p>}</section>)}
-        {!data.programs.some(program => Boolean(program.archivedAt) === archive) && <p className={styles.emptyState}>{archive ? "Архив пока пуст." : "Программ пока нет. Создайте стартовый план или заполните анкету AI."}</p>}
+        {!data.programs.some(program => Boolean(program.archivedAt) === archive) && <p className={styles.emptyState}>{archive ? "Архив пока пуст." : "Программ пока нет. Создайте стартовый шаблон или сгенерируйте персональную программу."}</p>}
         </>}
       </>}
-      {view === "ai" && <section className={styles.panel}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>ПЕРСОНАЛЬНАЯ ПРОГРАММА</p><h2>Соберите план под себя</h2><p>AI учитывает анкету, последние тренировки и ваши оценки.</p></div><span className={styles.badge}>{data.aiConfigured ? "AI настроен" : "AI не подключён"}</span></div><form className={styles.stack} onSubmit={event => { event.preventDefault(); void generate(); }}><div className={styles.formGrid}><label>Цель<select value={questionnaire.goal} onChange={e => { pendingAi.current = null; setQuestionnaire(current => ({ ...current, goal: e.target.value as Questionnaire["goal"] })); }}><option value="muscle">Набор мышц</option><option value="strength">Сила</option><option value="fat_loss">Снижение веса</option><option value="health">Общее здоровье</option></select></label><label>Опыт<select value={questionnaire.level} onChange={e => { pendingAi.current = null; setQuestionnaire(current => ({ ...current, level: e.target.value as Questionnaire["level"] })); }}><option value="beginner">Начинающий</option><option value="intermediate">Средний</option><option value="advanced">Продвинутый</option></select></label><label>Тренировок в неделю<input required type="number" min={1} max={7} value={questionnaire.daysPerWeek} onChange={e => { pendingAi.current = null; setQuestionnaire(current => ({ ...current, daysPerWeek: Number(e.target.value) })); }} /></label><label>Минут на тренировку<input required type="number" min={15} max={180} value={questionnaire.durationMinutes} onChange={e => { pendingAi.current = null; setQuestionnaire(current => ({ ...current, durationMinutes: Number(e.target.value) })); }} /></label></div><fieldset className={styles.equipment}><legend>Доступное оборудование</legend><div className={styles.actions}>{equipment.map(item => <button type="button" className={`${styles.chip} ${questionnaire.equipment.includes(item) ? styles.chipActive : ""}`} key={item} aria-pressed={questionnaire.equipment.includes(item)} onClick={() => { pendingAi.current = null; setQuestionnaire(current => ({ ...current, equipment: current.equipment.includes(item) ? current.equipment.filter(value => value !== item) : [...current.equipment, item] })); }}>{item}</button>)}</div></fieldset><label>Ограничения и пожелания<textarea maxLength={500} value={questionnaire.limitations} onChange={e => { pendingAi.current = null; setQuestionnaire(current => ({ ...current, limitations: e.target.value })); }} placeholder="Что учитывать при выборе упражнений?" /></label><p className={styles.safetyNote}>Программа не заменяет консультацию специалиста. При боли остановитесь; ограничения здоровья обсудите со специалистом.</p><button className={styles.startButton} disabled={Boolean(busy) || !questionnaire.equipment.length || !data.aiConfigured}>{busy === "ai" ? "AI составляет программу — это может занять до двух минут…" : "Создать и сохранить программу →"}</button>{!data.aiConfigured && <p className={styles.subtitle}>Для генерации администратору нужно подключить OpenRouter. Стартовые планы и дневник доступны без AI.</p>}</form></section>}
-      {view === "profile" && <section className={styles.panel}><h2>Ваш профиль</h2><form className={styles.stack} onSubmit={event => { event.preventDefault(); void perform("profile", async () => { await request("/api/profile", "PATCH", profile); }, "Профиль сохранён."); }}><label>Имя<input required maxLength={60} value={profile.name} onChange={e => setProfile(current => ({ ...current, name: e.target.value }))} /></label><label>Цель: тренировок в неделю<input required type="number" min={1} max={7} value={profile.weeklyGoal} onChange={e => setProfile(current => ({ ...current, weeklyGoal: Number(e.target.value) }))} /></label><label>Часовой пояс<input required value={profile.timezone} list="timezones" onChange={e => setProfile(current => ({ ...current, timezone: e.target.value }))} /><datalist id="timezones"><option>Europe/Moscow</option><option>Europe/Berlin</option><option>Asia/Yekaterinburg</option><option>Asia/Novosibirsk</option><option>UTC</option></datalist></label><button className={styles.startButton} disabled={Boolean(busy)}>Сохранить профиль</button></form>{!data.demo && <button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={async () => { if (actionLock.current) return; actionLock.current = true; setBusy("logout"); try { await request("/api/auth", "POST", { mode: "signout" }); setData(null); setAuth(true); setFeedbackSession(null); } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось выйти."); } finally { actionLock.current = false; setBusy(""); } }}>Выйти из аккаунта</button>}</section>}
+      {view === "ai" && <section className={styles.panel}>
+        <div className={styles.panelHeader}>
+          <div>
+            <h2>{editingQuestionnaire ? "Анкета тренировок" : "Персональная программа"}</h2>
+            {!editingQuestionnaire && <p>AI использует сохранённую анкету, последние тренировки и ваши оценки.</p>}
+          </div>
+        </div>
+        {editingQuestionnaire
+          ? <FitnessQuestionnaireForm initial={data.user.questionnaire} onSave={saveQuestionnaire} onCancel={() => setEditingQuestionnaire(false)} />
+          : <>
+            {data.user.questionnaire && <p className={styles.subtitle}>{data.user.questionnaire.daysPerWeek} дн. в неделю · {data.user.questionnaire.durationMinutes} мин · {data.user.questionnaire.equipment.join(", ")}</p>}
+            <p className={styles.safetyNote}>При генерации ответы анкеты и история тренировок передаются настроенному AI-провайдеру.</p>
+            <div className={styles.actions}>
+              <button className={styles.startButton} disabled={Boolean(busy) || !data.aiConfigured} onClick={() => void generate()}>
+                {busy === "ai" ? "AI составляет программу…" : "Создать и сохранить программу →"}
+              </button>
+              <button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={editQuestionnaire}>Изменить анкету</button>
+            </div>
+            {!data.aiConfigured && <p className={styles.subtitle}>Для генерации администратору нужно подключить OpenRouter.</p>}
+          </>}
+      </section>}
+      {view === "profile" && <section className={styles.panel}><h2>Ваш профиль</h2><form className={styles.stack} onSubmit={event => { event.preventDefault(); void perform("profile", async () => { await request("/api/profile", "PATCH", profile); }, "Профиль сохранён."); }}><label>Имя<input required maxLength={60} value={profile.name} onChange={e => setProfile(current => ({ ...current, name: e.target.value }))} /></label><label>Цель: тренировок в неделю<input required type="number" min={1} max={7} value={profile.weeklyGoal} onChange={e => setProfile(current => ({ ...current, weeklyGoal: Number(e.target.value) }))} /></label><label>Часовой пояс<input required value={profile.timezone} list="timezones" onChange={e => setProfile(current => ({ ...current, timezone: e.target.value }))} /><datalist id="timezones"><option>Europe/Moscow</option><option>Europe/Berlin</option><option>Asia/Yekaterinburg</option><option>Asia/Novosibirsk</option><option>UTC</option></datalist></label><button className={styles.startButton} disabled={Boolean(busy)}>Сохранить профиль</button></form><div className={styles.actions}>
+        <button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={editQuestionnaire}>Изменить анкету тренировок</button>
+        {!data.demo && <button className={styles.textButton} disabled={Boolean(busy)} onClick={() => void signOut()}>Выйти из аккаунта</button>}
+      </div></section>}
     </section>
   </main>;
 }

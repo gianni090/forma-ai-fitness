@@ -93,6 +93,7 @@
 .editorExercise legend { font-size: 12px; color: #657086; padding: 0 5px; }
 .authShell { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #f6f7fb; }
 .authCard { width: 100%; max-width: 470px; background: white; border: 1px solid #e5e8f0; border-radius: 20px; padding: 35px; box-shadow: 0 15px 45px #2028400b; }
+.questionnaireCard { max-width: 700px; }
 .authCard .brand { padding: 0; margin-bottom: 30px; }
 .authCard h1 { font-size: 28px; line-height: 1.2; margin: 10px 0; }
 .authCard .stack { margin-top: 25px; }

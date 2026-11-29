@@ -3,7 +3,7 @@ test("all program days and the timed workout journal work on desktop and mobile"
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   const exercises = [{ id: "squat", name: "Приседания", muscleGroup: "Ноги", equipment: "Без оборудования", sets: 2, reps: "8–12", restSeconds: 60, metric: "reps", notes: "Комфортная амплитуда" }, { id: "plank", name: "Планка", muscleGroup: "Кор", equipment: "Без оборудования", sets: 2, reps: "30", restSeconds: 60, metric: "seconds", notes: "Дышите свободно" }];
   const workouts = Array.from({ length: 7 }, (_, i) => ({ id: `day-${i + 1}`, day: i + 1, title: `Тренировка ${i + 1}`, focus: "Всё тело", exercises }));
-  const data = { user: { name: "Тестовый пользователь", weeklyGoal: 3, timezone: "Europe/Moscow", activeProgramId: "p1" }, programs: [{ id: "p1", name: "Тестовая программа", archivedAt: null, createdAt: new Date().toISOString(), workouts }], active: null as Record<string, unknown> | null, aiConfigured: true, demo: false, stats: { total: 0, weekCount: 0, monthCount: 0, weekVolume: 0, days: Array.from({ length: 7 }, (_, i) => ({ date: `2026-10-${String(i + 1).padStart(2, "0")}`, count: 0, volume: 0 })) } };
+  const data = { user: { name: "Тестовый пользователь", weeklyGoal: 3, timezone: "Europe/Moscow", activeProgramId: "p1", onboardingRequired: false, questionnaire: null }, programs: [{ id: "p1", name: "Тестовая программа", archivedAt: null, createdAt: new Date().toISOString(), workouts }], active: null as Record<string, unknown> | null, aiConfigured: true, demo: false, stats: { total: 0, weekCount: 0, monthCount: 0, weekVolume: 0, days: Array.from({ length: 7 }, (_, i) => ({ date: `2026-10-${String(i + 1).padStart(2, "0")}`, count: 0, volume: 0 })) } };
   let session: Record<string, unknown> | null = null;
   let historyReads = 0;
   let sets: Array<Record<string, unknown>> = [];
@@ -68,4 +68,65 @@ test("signed-out users see login and can request password recovery", async ({ pa
   await page.getByLabel("Email", { exact: true }).fill("test@example.com");
   await page.getByRole("button", { name: "Отправить ссылку", exact: true }).click();
   await expect(page.getByText("Если аккаунт существует, на почту отправлена ссылка восстановления.", { exact: true })).toBeVisible();
+});
+
+test("registration opens the questionnaire at first login and answers can be edited after reload", async ({ page }) => {
+  let signedIn = false;
+  let questionnaire: Record<string, unknown> | null = null;
+  await page.route("**/api/auth", route => {
+    const { mode } = route.request().postDataJSON();
+    if (mode === "signup") return route.fulfill({ json: { ok: false, message: "Проверьте почту и подтвердите регистрацию." } });
+    expect(mode).toBe("signin");
+    signedIn = true;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.route("**/api/me", route => {
+    if (!signedIn) return route.fulfill({ status: 401, json: { error: "Войдите", code: "unauthorized" } });
+    return route.fulfill({ json: {
+      user: { name: "Спортсмен", weeklyGoal: 3, timezone: "Europe/Moscow", activeProgramId: null, onboardingRequired: questionnaire === null, questionnaire },
+      programs: [], active: null, aiConfigured: true, demo: false,
+      stats: { total: 0, weekCount: 0, monthCount: 0, weekVolume: 0, days: [] },
+    } });
+  });
+  await page.route("**/api/profile/questionnaire", route => {
+    expect(route.request().method()).toBe("PUT");
+    questionnaire = route.request().postDataJSON();
+    return route.fulfill({ json: { questionnaire } });
+  });
+  await page.goto("/#ai");
+  await page.getByRole("button", { name: "Создать аккаунт", exact: true }).click();
+  await page.getByLabel("Имя", { exact: true }).fill("Спортсмен");
+  await page.getByLabel("Email", { exact: true }).fill("test@example.com");
+  await page.getByLabel("Пароль", { exact: true }).fill("local-test-password");
+  await page.getByRole("button", { name: "Зарегистрироваться", exact: true }).click();
+  await expect(page.getByText("Проверьте почту и подтвердите регистрацию.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Анкета тренировок" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Уже есть аккаунт", exact: true }).click();
+  await page.getByLabel("Email", { exact: true }).fill("test@example.com");
+  await page.getByLabel("Пароль", { exact: true }).fill("local-test-password");
+  await page.getByRole("button", { name: "Войти", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Анкета тренировок" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Главное меню" })).toHaveCount(0);
+  await page.getByLabel("Возраст").fill("25");
+  await page.getByRole("combobox", { name: "Текущая физическая активность", exact: true }).selectOption("low");
+  await page.getByRole("combobox", { name: "Цель", exact: true }).selectOption("health");
+  await page.getByRole("combobox", { name: "Опыт тренировок", exact: true }).selectOption("beginner");
+  await page.getByLabel("Тренировок в неделю").fill("2");
+  await page.getByLabel("Минут на тренировку").fill("30");
+  await page.getByRole("button", { name: "Без оборудования", exact: true }).click();
+  await page.getByRole("combobox", { name: "Есть ли ограничения для тренировок?", exact: true }).selectOption("specified");
+  await page.getByLabel("Какие движения или нагрузки исключить?").fill("Без прыжков");
+  await page.getByRole("button", { name: "Сохранить анкету" }).click();
+  await expect(page.getByRole("heading", { name: "Персональная программа" })).toBeVisible();
+  expect(questionnaire).toMatchObject({ ageYears: 25, activity: "low", limitations: "Без прыжков" });
+
+  await page.reload();
+  await page.getByRole("link", { name: "Профиль", exact: true }).click();
+  await page.getByRole("button", { name: "Изменить анкету тренировок" }).click();
+  await expect(page.getByLabel("Возраст")).toHaveValue("25");
+  await expect(page.getByLabel("Какие движения или нагрузки исключить?")).toHaveValue("Без прыжков");
+  await page.getByRole("combobox", { name: "Есть ли ограничения для тренировок?", exact: true }).selectOption("none");
+  await page.getByRole("button", { name: "Сохранить анкету" }).click();
+  await expect(page.getByRole("heading", { name: "Персональная программа" })).toBeVisible();
+  expect(questionnaire).toMatchObject({ limitationStatus: "none", limitations: "" });
 });

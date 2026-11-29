@@ -9,6 +9,8 @@ import type { GeneratedProgram, Questionnaire } from "../src/lib/ai";
 import { PATCH as editWorkout } from "../src/app/api/workouts/[id]/route";
 import { POST as createProgram } from "../src/app/api/programs/route";
 import { GET as getMe } from "../src/app/api/me/route";
+import { PUT as saveQuestionnaire } from "../src/app/api/profile/questionnaire/route";
+import { POST as generateFromProfile } from "../src/app/api/ai/program/route";
 import { GET as getSessions } from "../src/app/api/sessions/route";
 if (process.env.INTEGRATION_TESTS !== "true") throw new Error("Run integration tests only against a dedicated test DB with INTEGRATION_TESTS=true.");
 test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", async t => {
@@ -21,6 +23,10 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
     { name: `Plank ${suffix}`, muscleGroup: "Кор", equipment: "Без оборудования", metric: "seconds", sets: 2, reps: "30", restSeconds: 60, notes: "Timed exercise" },
   ] }] };
   const input: Questionnaire = { goal: "health", level: "beginner", daysPerWeek: 1, durationMinutes: 30, equipment: ["Без оборудования"], limitations: "" };
+  const fitnessProfile = { ...input, ageYears: 26, activity: "occasional", limitationStatus: "specified", limitations: "Исключить прыжки" };
+  const questionnaireRequest = (body: unknown) => new Request("http://localhost/api/profile/questionnaire", {
+    method: "PUT", body: JSON.stringify(body),
+  });
   const starterExerciseIds: string[] = [];
   try {
     await t.test("an empty dashboard excludes another user's program and active session", async () => {
@@ -32,6 +38,26 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
       assert.deepEqual(dashboard.programs, []);
       assert.equal(dashboard.active, null);
       assert.equal(dashboard.stats.total, 0);
+    });
+    await t.test("legacy answers prefill onboarding and the validated questionnaire survives reload", async () => {
+      await prisma.user.update({ where: { id: user.id }, data: { questionnaire: input } });
+      const before = await (await getMe()).json();
+      assert.equal(before.user.onboardingRequired, true);
+      assert.deepEqual(before.user.questionnaire, input);
+
+      const missing = await generateFromProfile(new Request("http://localhost/api/ai/program", {
+        method: "POST", body: JSON.stringify({ ...fitnessProfile, requestId: randomUUID() }),
+      }));
+      assert.equal(missing.status, 409);
+      assert.equal((await missing.json()).code, "questionnaire_required");
+      assert.equal(await prisma.aiRun.count({ where: { userId: user.id } }), 0);
+      assert.equal((await saveQuestionnaire(questionnaireRequest({ ...fitnessProfile, limitations: "  " }))).status, 400);
+      assert.equal((await saveQuestionnaire(questionnaireRequest({ ...fitnessProfile, userId: other.id }))).status, 200);
+
+      const after = await (await getMe()).json();
+      assert.equal(after.user.onboardingRequired, false);
+      assert.deepEqual(after.user.questionnaire, fitnessProfile);
+      assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: other.id } })).questionnaire, null);
     });
     await t.test("the starter plan is saved with workouts, version and active selection", async () => {
       const title = "Мой стартовый план_1";
@@ -171,10 +197,35 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
     await t.test("AI reservations replay success and enforce persistent daily quotas", async () => {
       const key = randomUUID(); const run = await reserveGeneration(user.id, input, key);
       await assert.rejects(reserveGeneration(user.id, input, randomUUID()), error => error instanceof ApiError && error.status === 409);
-      await completeGeneration(user, run.id, input, { program, provider: "openrouter", latencyMs: 10 });
+      await completeGeneration(user.id, run.id, { program, provider: "openrouter", latencyMs: 10 });
       assert.equal((await reserveGeneration(user.id, input, key)).status, "completed");
       const second = await reserveGeneration(user.id, input, randomUUID()); await prisma.aiRun.update({ where: { id: second.id }, data: { status: "failed" } });
       await assert.rejects(reserveGeneration(user.id, input, randomUUID()), error => error instanceof ApiError && error.status === 429);
+    });
+    await t.test("generation uses the saved answers and leaves edits during generation in place", async () => {
+      process.env.AI_DAILY_LIMIT = "10";
+      const previousFetch = globalThis.fetch;
+      const edited = { ...fitnessProfile, activity: "low", limitationStatus: "none", limitations: "" };
+      let modelCalls = 0;
+      globalThis.fetch = async (url, options) => {
+        assert.equal(url, "https://openrouter.ai/api/v1/chat/completions");
+        const body = JSON.parse(String(options?.body));
+        const modelInput = JSON.parse(body.messages[1].content);
+        assert.deepEqual(modelInput.questionnaire, fitnessProfile);
+        modelCalls++;
+        assert.equal((await saveQuestionnaire(questionnaireRequest(edited))).status, 200);
+        return Response.json({ choices: [{ message: { content: JSON.stringify(program) } }] });
+      };
+      try {
+        const response = await generateFromProfile(new Request("http://localhost/api/ai/program", {
+          method: "POST", body: JSON.stringify({ requestId: randomUUID(), ...edited }),
+        }));
+        assert.equal(response.status, 201);
+        assert.equal(modelCalls, 1);
+        assert.deepEqual((await (await getMe()).json()).user.questionnaire, edited);
+      } finally {
+        globalThis.fetch = previousFetch;
+      }
     });
     await t.test("direct table access cannot bypass server authorization", async () => {
       const tables = ["User", "Exercise", "Program", "PlanWorkout", "PlanExercise", "WorkoutSession", "SessionExercise", "SetLog", "ProgramVersion", "AiRun", "RateLimit", "Feedback", "_prisma_migrations"];

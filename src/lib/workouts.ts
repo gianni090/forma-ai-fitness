@@ -1,4 +1,4 @@
-import { Prisma, type User } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { persistProgram } from "./program-persistence";
 import { ApiError } from "./errors";
@@ -136,11 +136,10 @@ export async function reserveGeneration(userId: string, input: Questionnaire, re
     return tx.aiRun.create({ data: { userId, ...config, requestKey: `${userId}:${requestId}`, inputHash: inputHash(input), status: "running", latencyMs: 0 } });
   });
 }
-export async function completeGeneration(user: User, runId: string, input: Questionnaire, result: { program: GeneratedProgram; provider: string; latencyMs: number }) {
-  return locked(user.id, async tx => {
-    const program = await persistProgram(tx, user.id, result.program, result.provider);
+export async function completeGeneration(userId: string, runId: string, result: { program: GeneratedProgram; provider: string; latencyMs: number }) {
+  return locked(userId, async tx => {
+    const program = await persistProgram(tx, userId, result.program, result.provider);
     await tx.aiRun.update({ where: { id: runId }, data: { status: "completed", output: result.program as unknown as Prisma.InputJsonValue, latencyMs: result.latencyMs, programId: program.id } });
-    await tx.user.update({ where: { id: user.id }, data: { questionnaire: input as unknown as Prisma.InputJsonValue } });
     return program.id;
   });
 }
