@@ -5,12 +5,23 @@ test("all program days and the timed workout journal work on desktop and mobile"
   const workouts = Array.from({ length: 7 }, (_, i) => ({ id: `day-${i + 1}`, day: i + 1, title: `Тренировка ${i + 1}`, focus: "Всё тело", exercises }));
   const data = { user: { name: "Тестовый пользователь", weeklyGoal: 3, timezone: "Europe/Moscow", activeProgramId: "p1", onboardingRequired: false, questionnaire: null }, programs: [{ id: "p1", name: "Тестовая программа", archivedAt: null, createdAt: new Date().toISOString(), workouts }], active: null as Record<string, unknown> | null, aiConfigured: true, demo: false, stats: { total: 0, weekCount: 0, monthCount: 0, weekVolume: 0, days: Array.from({ length: 7 }, (_, i) => ({ date: `2026-10-${String(i + 1).padStart(2, "0")}`, count: 0, volume: 0 })) } };
   let session: Record<string, unknown> | null = null;
+  let workoutReads = 0;
   let historyReads = 0;
   let sets: Array<Record<string, unknown>> = [];
   await page.route("**/api/**", async route => {
     const req = route.request(); const path = new URL(req.url()).pathname;
     const body = req.method() === "GET" ? {} : req.postDataJSON();
-    if (path === "/api/me") return route.fulfill({ json: data });
+    if (path === "/api/me") return route.fulfill({ json: {
+      ...data,
+      programs: data.programs.map(program => ({
+        ...program,
+        workouts: program.workouts.map(workout => ({ ...workout, exerciseCount: workout.exercises.length, exercises: [] })),
+      })),
+    } });
+    if (path === "/api/workouts/day-7") {
+      workoutReads++;
+      return route.fulfill({ json: { workout: workouts[6] } });
+    }
     if (path === "/api/sessions" && req.method() === "GET") {
       if (++historyReads === 1) return route.fulfill({ status: 503, json: { error: "Unavailable" } });
       return route.fulfill({ json: { sessions: session ? [session] : [], nextCursor: null } });
@@ -46,7 +57,10 @@ test("all program days and the timed workout journal work on desktop and mobile"
   await expect(page.getByText("ДЕНЬ 7", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const day = page.locator("details").filter({ hasText: "ДЕНЬ 7" });
+  expect(workoutReads).toBe(0);
   await day.locator("summary").click();
+  await expect(day.getByText("Приседания", { exact: true })).toBeVisible();
+  expect(workoutReads).toBe(1);
   await day.getByRole("button", { name: "Начать тренировку →" }).click();
   await expect(page.getByRole("heading", { name: "Записать подход" })).toBeVisible();
   await page.getByRole("button", { name: /Планка/ }).click();
@@ -63,7 +77,7 @@ test("all program days and the timed workout journal work on desktop and mobile"
   expect(errors).toEqual([]);
 });
 test("signed-out users see login and can request password recovery", async ({ page }) => {
-  await page.route("**/api/me", route => route.fulfill({ status: 401, json: { error: "Войдите", code: "unauthorized" } }));
+  await page.route("**/api/me?view=summary", route => route.fulfill({ status: 401, json: { error: "Войдите", code: "unauthorized" } }));
   await page.route("**/api/auth", route => { expect(route.request().postDataJSON().mode).toBe("forgot"); return route.fulfill({ json: { message: "Если аккаунт существует, на почту отправлена ссылка восстановления." } }); });
   await page.goto("/?authError=1");
   await expect(page.getByText("Ссылка входа устарела или недействительна. Войдите в аккаунт или запросите новую ссылку восстановления.", { exact: true })).toBeVisible();
@@ -84,7 +98,7 @@ test("registration opens the questionnaire at first login and answers can be edi
     signedIn = true;
     return route.fulfill({ json: { ok: true } });
   });
-  await page.route("**/api/me", route => {
+  await page.route("**/api/me?view=summary", route => {
     if (!signedIn) return route.fulfill({ status: 401, json: { error: "Войдите", code: "unauthorized" } });
     return route.fulfill({ json: {
       user: { name: "Спортсмен", weeklyGoal: 3, timezone: "Europe/Moscow", activeProgramId: null, onboardingRequired: questionnaire === null, questionnaire },
@@ -137,7 +151,7 @@ test("registration opens the questionnaire at first login and answers can be edi
 
 test("a saved starter program appears immediately with its workouts", async ({ page }) => {
   let dashboardReads = 0;
-  await page.route("**/api/me", route => {
+  await page.route("**/api/me?view=summary", route => {
     if (++dashboardReads > 1) return route.fulfill({ status: 503, json: { error: "Dashboard temporarily unavailable" } });
     return route.fulfill({ json: {
       user: { name: "Спортсмен", weeklyGoal: 3, timezone: "Europe/Moscow", activeProgramId: null, onboardingRequired: false, questionnaire: null },
@@ -169,7 +183,7 @@ test("a stalled dashboard shows a retry button and can recover without a reload"
     AbortSignal.timeout = ms => timeout(ms === 22_000 ? 300 : ms);
   });
   let attempts = 0;
-  await page.route("**/api/me", async route => {
+  await page.route("**/api/me?view=summary", async route => {
     if (++attempts === 1) {
       // Leave the first response pending until after the browser deadline.
       await new Promise(resolve => setTimeout(resolve, 650));

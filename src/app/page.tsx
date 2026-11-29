@@ -33,7 +33,7 @@ export default function Home() {
 
   const refresh = useCallback(async (initial = false) => {
     const signal = AbortSignal.timeout(diaryTimeoutMs);
-    const next = await request<DashboardData>("/api/me", "GET", undefined, signal);
+    const next = await request<DashboardData>("/api/me?view=summary", "GET", undefined, signal);
     if (next.active && (!next.active.exercises.length || next.active.exercises.some(item => !item.sets))) {
       next.active = (await request<{ session: Session }>("/api/sessions", "POST", {}, signal)).session;
     }
@@ -219,7 +219,7 @@ export default function Home() {
       {view === "plans" && <>
         {editor ? <WorkoutEditor key={editor.id} workout={editor} busy={Boolean(busy)} onClose={() => setEditor(null)} onSave={async body => { const ok = await perform("edit", async () => { await request(`/api/workouts/${editor.id}`, "PATCH", body); }, "Тренировка обновлена. История сохранена."); if (ok) setEditor(null); }} /> : <>
         <section className={styles.panel}><div className={styles.panelHeader}><h2>Мои программы</h2><button className={styles.textButton} onClick={() => setArchive(value => !value)}>{archive ? "Активные планы" : "Архив"}</button></div><form className={styles.actions} onSubmit={event => { event.preventDefault(); void createStarterProgram(); }}><label className={styles.grow}>Название стартового плана<input required minLength={2} maxLength={80} value={newName} onChange={e => setNewName(e.target.value)} /></label><button className={styles.secondaryButton} disabled={Boolean(busy)}>{busy === "create" ? "Сохраняем…" : "Создать шаблон"}</button><button type="button" className={styles.startButton} onClick={() => navigate("ai")}>Создать с AI ✦</button></form></section>
-        {data.programs.filter(program => Boolean(program.archivedAt) === archive).map(program => <section className={styles.panel} key={program.id}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>{program.id === data.user.activeProgramId ? "АКТИВНАЯ ПРОГРАММА" : `СОЗДАНА ${date(program.createdAt)}`}</p><h2>{program.name}</h2><p>{program.data?.summary}</p></div><div className={styles.actions}>{archive ? <button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={() => void programAction(program.id, "restore")}>Восстановить</button> : <><button className={styles.textButton} disabled={Boolean(busy) || program.id === data.user.activeProgramId} onClick={() => void programAction(program.id, "activate")}>Выбрать активной</button><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => void programAction(program.id, "archive")}>В архив</button></>}</div></div>{program.workouts.map(workout => <details className={styles.dayCard} key={workout.id}><summary><span className={styles.badge}>ДЕНЬ {workout.day}</span><strong>{workout.title}</strong><small>{workout.exercises.length} упражнений</small></summary><div className={styles.historyBody}>{workout.exercises.map(item => <div className={styles.planExercise} key={item.id}><strong>{item.name}</strong><span>{item.sets} × {item.reps}{item.metric === "seconds" ? " сек" : ""} · отдых {duration(item.restSeconds)}</span><small>{item.notes}</small></div>)}{!archive && <div className={styles.actions}><button className={styles.startButton} disabled={Boolean(busy) || Boolean(active)} onClick={() => void start(workout.id)}>Начать тренировку →</button><button className={styles.secondaryButton} onClick={() => setEditor(workout)}>Изменить упражнения</button></div>}</div></details>)}{program.data?.safetyNote && <p className={styles.safetyNote}>{program.data.safetyNote}</p>}</section>)}
+        {data.programs.filter(program => Boolean(program.archivedAt) === archive).map(program => <section className={styles.panel} key={program.id}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>{program.id === data.user.activeProgramId ? "АКТИВНАЯ ПРОГРАММА" : `СОЗДАНА ${date(program.createdAt)}`}</p><h2>{program.name}</h2><p>{program.data?.summary}</p></div><div className={styles.actions}>{archive ? <button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={() => void programAction(program.id, "restore")}>Восстановить</button> : <><button className={styles.textButton} disabled={Boolean(busy) || program.id === data.user.activeProgramId} onClick={() => void programAction(program.id, "activate")}>Выбрать активной</button><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => void programAction(program.id, "archive")}>В архив</button></>}</div></div>{program.workouts.map(workout => <PlanDay key={workout.id} workout={workout} archived={archive} busy={Boolean(busy)} active={Boolean(active)} onStart={start} onEdit={setEditor} />)}{program.data?.safetyNote && <p className={styles.safetyNote}>{program.data.safetyNote}</p>}</section>)}
         {!data.programs.some(program => Boolean(program.archivedAt) === archive) && <p className={styles.emptyState}>{archive ? "Архив пока пуст." : "Программ пока нет. Создайте стартовый шаблон или сгенерируйте персональную программу."}</p>}
         </>}
       </>}
@@ -252,6 +252,52 @@ export default function Home() {
   </main>;
 }
 
+
+function PlanDay({ workout, archived, busy, active, onStart, onEdit }: {
+  workout: Workout; archived: boolean; busy: boolean; active: boolean;
+  onStart: (id: string) => Promise<void>; onEdit: (item: Workout) => void;
+}) {
+  const [loaded, setLoaded] = useState<Workout | null>(null);
+  const [error, setError] = useState(false);
+  const inFlight = useRef(false);
+  const count = workout.exerciseCount ?? workout.exercises.length;
+  const details = workout.exercises.length === count ? workout : loaded;
+
+  async function loadExercises() {
+    if (details || inFlight.current) return;
+    inFlight.current = true;
+    setError(false);
+    try {
+      const { workout: saved } = await request<{ workout: Workout }>(
+        `/api/workouts/${encodeURIComponent(workout.id)}`, "GET", undefined, AbortSignal.timeout(diaryTimeoutMs),
+      );
+      setLoaded(saved);
+    } catch {
+      setError(true);
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
+  return <details className={styles.dayCard} onToggle={event => { if (event.currentTarget.open) void loadExercises(); }}>
+    <summary><span className={styles.badge}>ДЕНЬ {workout.day}</span><strong>{workout.title}</strong><small>{count} упражнений</small></summary>
+    <div className={styles.historyBody}>
+      {details
+        ? details.exercises.map(item => <div className={styles.planExercise} key={item.id}>
+            <strong>{item.name}</strong>
+            <span>{item.sets} × {item.reps}{item.metric === "seconds" ? " сек" : ""} · отдых {duration(item.restSeconds)}</span>
+            <small>{item.notes}</small>
+          </div>)
+        : error
+          ? <div role="alert"><p>Не удалось загрузить упражнения.</p><button className={styles.textButton} onClick={() => void loadExercises()}>Попробовать снова</button></div>
+          : <p role="status">Загружаем упражнения…</p>}
+      {!archived && <div className={styles.actions}>
+        <button className={styles.startButton} disabled={busy || active} onClick={() => void onStart(workout.id)}>Начать тренировку →</button>
+        <button className={styles.secondaryButton} disabled={!details} onClick={() => { if (details) onEdit(details); }}>Изменить упражнения</button>
+      </div>}
+    </div>
+  </details>;
+}
 
 type HistoryPage = { sessions: Session[]; nextCursor: string | null };
 type HistoryRequest = { cursor: string | null; version: number };

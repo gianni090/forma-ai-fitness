@@ -4,14 +4,15 @@ import { json, errorResponse } from "@/lib/errors";
 import { computeStats } from "@/lib/stats";
 import { fitnessQuestionnaireSchema, questionnaireSchema } from "@/lib/questionnaire";
 
-export async function GET() {
+export async function GET(request?: Request) {
   let step = "profile";
   try {
     const user = await requireUser();
     const now = new Date();
     const since = new Date(now.getTime() - 35 * 86400_000);
     step = "dashboard";
-    const { programs, active, recent, total } = await readDashboard(user.id, since);
+    const summaryOnly = request !== undefined && new URL(request.url).searchParams.get("view") === "summary";
+    const { programs, active, recent, total } = await readDashboard(user.id, since, summaryOnly);
 
     const savedQuestionnaire = fitnessQuestionnaireSchema.safeParse(user.questionnaire);
     return json({

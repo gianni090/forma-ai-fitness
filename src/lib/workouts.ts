@@ -10,6 +10,11 @@ export const programInclude = { planWorkouts: { include: workoutInclude, orderBy
 export const sessionInclude = { planWorkout: { select: { title: true } }, exercises: { include: { exercise: true, sets: { orderBy: { completedAt: "asc" as const } } }, orderBy: { order: "asc" as const } }, feedback: { take: 1 } } satisfies Prisma.WorkoutSessionInclude;
 type FullSession = Prisma.WorkoutSessionGetPayload<{ include: typeof sessionInclude }>;
 type FullWorkout = Prisma.PlanWorkoutGetPayload<{ include: typeof workoutInclude }>;
+export const workoutExerciseRows = Prisma.sql`
+  COALESCE((SELECT jsonb_agg(to_jsonb(pe) || jsonb_build_object('exercise', to_jsonb(e)) ORDER BY pe."order")
+    FROM "PlanExercise" AS pe JOIN "Exercise" AS e ON e."id" = pe."exerciseId"
+    WHERE pe."planWorkoutId" = w."id"), '[]'::jsonb)
+`;
 export function workoutDto(workout: FullWorkout) {
   return { id: workout.id, title: workout.title, day: workout.dayOfWeek, focus: workout.focus, exercises: workout.exercises.map(item => ({ ...item.exercise, muscleGroup: item.muscleGroup || item.exercise.muscleGroup, planExerciseId: item.id, sets: item.targetSets, reps: item.targetReps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes })) };
 }

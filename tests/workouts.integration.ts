@@ -6,7 +6,7 @@ import { startSession, writeSet, closeSession, deleteSet, saveFeedback, reserveG
 import { persistProgram } from "../src/lib/program-persistence";
 import { ApiError } from "../src/lib/errors";
 import type { GeneratedProgram, Questionnaire } from "../src/lib/ai";
-import { PATCH as editWorkout } from "../src/app/api/workouts/[id]/route";
+import { GET as getWorkout, PATCH as editWorkout } from "../src/app/api/workouts/[id]/route";
 import { POST as createProgram } from "../src/app/api/programs/route";
 import { GET as getMe } from "../src/app/api/me/route";
 import { PUT as saveQuestionnaire } from "../src/app/api/profile/questionnaire/route";
@@ -110,6 +110,28 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
     });
     const saved = await persistProgram(prisma, user.id, program, "manual");
     const workout = await prisma.planWorkout.findFirstOrThrow({ where: { programId: saved.id } });
+    await t.test("the lightweight dashboard loads day details on demand for the owner only", async () => {
+      const full = await (await getMe()).json();
+      const response = await getMe(new Request("http://localhost/api/me?view=summary"));
+      assert.equal(response.status, 200);
+      const summary = await response.json();
+
+      assert.deepEqual(summary.stats, full.stats);
+      assert.deepEqual(summary.user, full.user);
+      assert.deepEqual(summary.programs[0].data, { summary: program.summary, safetyNote: program.safetyNote });
+      assert.deepEqual(summary.programs[0].workouts[0].exercises, []);
+      assert.equal(summary.programs[0].workouts[0].exerciseCount, 2);
+
+      const request = new Request("http://localhost/api/workouts/" + workout.id);
+      const getDay = (id: string) => getWorkout(request, { params: Promise.resolve({ id }) });
+      const detail = await getDay(workout.id);
+      assert.equal(detail.status, 200);
+      assert.deepEqual((await detail.json()).workout, full.programs[0].workouts[0]);
+
+      const otherProgram = await prisma.program.findFirstOrThrow({ where: { userId: other.id } });
+      const otherWorkout = await prisma.planWorkout.create({ data: { programId: otherProgram.id, title: "Other workout", dayOfWeek: 1 } });
+      assert.equal((await getDay(otherWorkout.id)).status, 404);
+    });
     let sessionId = "", squatId = "", plankId = "", setId = "";
     await t.test("parallel starts create one active session", async () => {
       const responses = await Promise.all(Array.from({ length: 6 }, () => startSession(user.id, workout.id)));

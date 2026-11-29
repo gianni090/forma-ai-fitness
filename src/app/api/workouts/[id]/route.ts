@@ -1,11 +1,29 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { requireUser } from "@/lib/auth";
-import { locked, programInclude } from "@/lib/workouts";
+import { requireIdentity, requireUser } from "@/lib/auth";
+import { locked, programInclude, workoutDto, workoutExerciseRows } from "@/lib/workouts";
+import { prisma, retryConnectionRead } from "@/lib/prisma";
 import { generatedProgramSchema, equipmentOptions } from "@/lib/ai";
 import { readBody, assertSameOrigin, json, errorResponse, ApiError } from "@/lib/errors";
 const exercise = z.object({ name: z.string().trim().min(2).max(100), muscleGroup: z.string().trim().min(2).max(40), equipment: z.enum(equipmentOptions), sets: z.number().int().min(1).max(8), reps: z.string().regex(/^\d+(?:[-–]\d+)?$/), restSeconds: z.number().int().min(15).max(300), metric: z.enum(["reps", "seconds"]), notes: z.string().max(300) });
 const schema = z.object({ title: z.string().trim().min(2).max(100), exercises: z.array(exercise).min(1).max(12) });
+export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
+  try {
+    const identity = await requireIdentity();
+    const { id } = await context.params;
+    const [workout] = await retryConnectionRead(() => prisma.$queryRaw<Parameters<typeof workoutDto>[0][]>`
+      SELECT w.*, ${workoutExerciseRows} AS exercises
+      FROM "PlanWorkout" AS w
+      JOIN "Program" AS p ON p."id" = w."programId"
+      JOIN "User" AS u ON u."id" = p."userId"
+      WHERE w."id" = ${id} AND u."authId" = ${identity.id}
+    `);
+    if (!workout) throw new ApiError(404, "Тренировка не найдена.");
+    return json({ workout: workoutDto(workout) });
+  } catch (error) {
+    return errorResponse(error, "GET /api/workouts/[id]");
+  }
+}
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
     assertSameOrigin(request); const user = await requireUser(); const id = (await context.params).id;

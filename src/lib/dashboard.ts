@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma, retryConnectionRead } from "./prisma";
 import { type StatSession } from "./stats";
-import { workoutDto } from "./workouts";
+import { workoutDto, workoutExerciseRows } from "./workouts";
 import { sessionJson, storedSessionDto, type StoredSession } from "./session-history";
 
 type DashboardRow = {
@@ -11,14 +11,22 @@ type DashboardRow = {
     archivedAt: string | null;
     createdAt: string;
     version: { data: Prisma.JsonValue } | null;
-    planWorkouts: Array<Parameters<typeof workoutDto>[0]>;
+    planWorkouts: Array<Parameters<typeof workoutDto>[0] & { exerciseCount?: number }>;
   }>;
   active: StoredSession | null;
   recent: Array<{ finishedAt: string; cancelledAt: string | null; sets: StatSession["sets"] }>;
   total: bigint;
 };
 
-function queryDashboard(userId: string, since: Date) {
+function queryDashboard(userId: string, since: Date, summaryOnly: boolean) {
+  const versionData = summaryOnly
+    ? Prisma.sql`jsonb_build_object('summary', v."data"->>'summary', 'safetyNote', v."data"->>'safetyNote')`
+    : Prisma.sql`v."data"`;
+  const workoutFields = summaryOnly
+    ? Prisma.sql`jsonb_build_object('exercises', '[]'::jsonb, 'exerciseCount', (
+        SELECT count(*) FROM "PlanExercise" AS pe WHERE pe."planWorkoutId" = w."id"
+      ))`
+    : Prisma.sql`jsonb_build_object('exercises', ${workoutExerciseRows})`;
   return prisma.$queryRaw<DashboardRow[]>`
     WITH programs AS (
       SELECT p.* FROM "Program" AS p
@@ -40,14 +48,10 @@ function queryDashboard(userId: string, since: Date) {
           'id', p."id", 'name', p."name",
           'archivedAt', p."archivedAt" AT TIME ZONE 'UTC',
           'createdAt', p."createdAt" AT TIME ZONE 'UTC',
-          'version', (SELECT jsonb_build_object('data', v."data") FROM "ProgramVersion" AS v
+          'version', (SELECT jsonb_build_object('data', ${versionData}) FROM "ProgramVersion" AS v
                       WHERE v."programId" = p."id" ORDER BY v."version" DESC LIMIT 1),
           'planWorkouts', COALESCE((
-            SELECT jsonb_agg(to_jsonb(w) || jsonb_build_object('exercises', COALESCE((
-              SELECT jsonb_agg(to_jsonb(pe) || jsonb_build_object('exercise', to_jsonb(e)) ORDER BY pe."order")
-              FROM "PlanExercise" AS pe JOIN "Exercise" AS e ON e."id" = pe."exerciseId"
-              WHERE pe."planWorkoutId" = w."id"
-            ), '[]'::jsonb)) ORDER BY w."dayOfWeek")
+            SELECT jsonb_agg(to_jsonb(w) || ${workoutFields} ORDER BY w."dayOfWeek")
             FROM "PlanWorkout" AS w WHERE w."programId" = p."id"
           ), '[]'::jsonb)
         ) ORDER BY p."createdAt" DESC)
@@ -75,15 +79,18 @@ function queryDashboard(userId: string, since: Date) {
   `;
 }
 
-export async function readDashboard(userId: string, since: Date) {
-  const [{ programs, active, recent, total }] = await retryConnectionRead(() => queryDashboard(userId, since));
+export async function readDashboard(userId: string, since: Date, summaryOnly = false) {
+  const [{ programs, active, recent, total }] = await retryConnectionRead(() => queryDashboard(userId, since, summaryOnly));
   return {
     programs: programs.map(({ archivedAt, createdAt, planWorkouts, version, ...program }) => ({
       ...program,
       archivedAt: archivedAt ? new Date(archivedAt).toISOString() : null,
       createdAt: new Date(createdAt).toISOString(),
       data: version?.data,
-      workouts: planWorkouts.map(workoutDto),
+      workouts: planWorkouts.map(workout => {
+        const result = workoutDto(workout);
+        return summaryOnly ? { ...result, exerciseCount: workout.exerciseCount } : result;
+      }),
     })),
     active: active ? storedSessionDto(active) : null,
     recent: recent.map(({ cancelledAt, ...session }) => ({ ...session, cancelledAt: cancelledAt ?? undefined })),
