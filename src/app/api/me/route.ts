@@ -1,7 +1,8 @@
 import { requireUser } from "@/lib/auth";
 import { json, errorResponse } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
-import { programInclude, sessionInclude, sessionDto, workoutDto } from "@/lib/workouts";
+import { programInclude, sessionInclude, sessionDto, currentSession, programDto } from "@/lib/workouts";
+import { healthInfo } from "@/lib/health-coach";
 import { computeStats, weeklyMuscleSets } from "@/lib/stats";
 import { fitnessProfileSchema } from "@/lib/fitness-profile";
 import { weightReferences } from "@/lib/workout-load";
@@ -34,8 +35,9 @@ export async function GET() {
     }));
     return json({
       user: { name: user.name, weeklyGoal: user.weeklyGoal, timezone: user.timezone, questionnaire: user.questionnaire, fitnessProfile: fitnessProfile.data ?? null, activeProgramId: user.activeProgramId },
-      programs: programs.map(program => ({ id: program.id, name: program.name, archivedAt: program.archivedAt, createdAt: program.createdAt, data: program.versions[0]?.data, workouts: program.planWorkouts.map(workoutDto) })),
-      active: active ? sessionDto(active) : null,
+      health: healthInfo(user),
+      programs: programs.map(program => programDto(user, program)),
+      active: active ? currentSession(user, active) : null,
       stats: { ...computeStats(recent.map(sessionDto), now, user.timezone), total, muscleSets: weeklyMuscleSets(recordedSets, now, user.timezone) },
       weightReferences: weightReferences(recordedSets, fitnessProfile.data),
       aiConfigured: (process.env.AI_PROVIDER === "ollama" && process.env.NODE_ENV !== "production") || Boolean(process.env.OPENROUTER_API_KEY),

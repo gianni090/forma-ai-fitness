@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { programInclude, workoutDto, locked, persistProgram } from "@/lib/workouts";
+import { programInclude, programDto, locked, persistProgram } from "@/lib/workouts";
 import { readBody, assertSameOrigin, json, errorResponse, ApiError } from "@/lib/errors";
 import { type GeneratedProgram } from "@/lib/ai";
 import { plannedRestSeconds } from "@/lib/workout-rest";
@@ -12,7 +12,14 @@ const starter: GeneratedProgram = { title: "Стартовый план", summar
   { name: "Планка", muscleGroup: "Кор", equipment: "Без оборудования", metric: "seconds", sets: 2, reps: "15–30", restSeconds: 60, notes: "Дышите свободно. Уменьшите время, если техника ухудшается." },
 ] satisfies GeneratedProgram["days"][number]["exercises"]).map(item => ({ ...item, restSeconds: plannedRestSeconds(item, "health") })) }] };
 export async function GET() {
-  try { const user = await requireUser(); const programs = await prisma.program.findMany({ where: { userId: user.id }, include: programInclude, orderBy: { createdAt: "desc" }, take: 100 }); return json({ programs: programs.map(program => ({ ...program, workouts: program.planWorkouts.map(workoutDto) })) }); }
+  try {
+    const user = await requireUser();
+    const programs = await prisma.program.findMany({ where: { userId: user.id }, include: programInclude, orderBy: { createdAt: "desc" }, take: 100 });
+    return json({ programs: programs.map(program => {
+      const view = programDto(user, program);
+      return { ...program, versions: view.data ? program.versions : [], planWorkouts: view.data ? program.planWorkouts : view.workouts, workouts: view.workouts };
+    }) });
+  }
   catch (error) { return errorResponse(error); }
 }
 export async function POST(request: Request) {

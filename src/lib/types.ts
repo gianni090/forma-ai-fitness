@@ -1,10 +1,12 @@
 import type { GeneratedProgram, Questionnaire } from "./ai";
 import type { FitnessProfile } from "./fitness-profile";
 import type { MuscleGroup } from "./muscle-groups";
+import type { WarmupStep } from "./workout-warmup";
 import type { WeightReferences } from "./workout-load";
-export type Exercise = { id: string; name: string; muscleGroup: string; equipment: string; sets: number; reps: string; restSeconds: number; metric: string; notes: string };
-export type Workout = { id: string; title: string; day: number; weekday?: number | null; durationMinutes?: number | null; focus: string; exercises: Exercise[] };
+export type Exercise = { id: string; name: string; muscleGroup: string; equipment: string; sets: number; reps: string; restSeconds: number; metric: string; notes: string; weightCap?: number; light?: boolean };
+export type HealthInfo = { consent: boolean; restricted: boolean; note: string; configured: boolean };
+export type Workout = { id: string; title: string; day: number; weekday?: number | null; durationMinutes?: number | null; focus: string; warmup?: WarmupStep[]; exercises: Exercise[] };
 export type SetEntry = { id: string; exerciseId: string; name: string; reps: number; weight: number; durationSeconds: number | null; completedAt: string; requestId?: string | null };
-export type Session = { id: string; planId: string; title: string; startedAt: string; finishedAt?: string; cancelledAt?: string; exercises: Exercise[]; sets: SetEntry[]; feedback: { rating: number; effort: number; notes?: string } | null };
+export type Session = { id: string; planId: string; title: string; startedAt: string; finishedAt?: string; cancelledAt?: string; warmup?: WarmupStep[]; exercises: Exercise[]; sets: SetEntry[]; feedback: { rating: number; effort: number; notes?: string } | null };
 export type Program = { id: string; name: string; archivedAt: string | null; createdAt: string; data?: GeneratedProgram; workouts: Workout[] };
-export type DashboardData = { user: { name: string; weeklyGoal: number; timezone: string; activeProgramId: string | null; questionnaire?: Questionnaire | null; fitnessProfile?: FitnessProfile | null }; programs: Program[]; active: Session | null; aiConfigured: boolean; demo: boolean; weightReferences?: WeightReferences; stats: { total: number; weekCount: number; monthCount: number; weekVolume: number; days: Array<{ date: string; count: number; volume: number }>; muscleSets?: { group: MuscleGroup; count: number }[] } };
+export type DashboardData = { health?: HealthInfo; user: { name: string; weeklyGoal: number; timezone: string; activeProgramId: string | null; questionnaire?: Questionnaire | null; fitnessProfile?: FitnessProfile | null }; programs: Program[]; active: Session | null; aiConfigured: boolean; demo: boolean; weightReferences?: WeightReferences; stats: { total: number; weekCount: number; monthCount: number; weekVolume: number; days: Array<{ date: string; count: number; volume: number }>; muscleSets?: { group: MuscleGroup; count: number }[] } };

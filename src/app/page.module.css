@@ -141,6 +141,9 @@ button.exercise { cursor: pointer; border-radius: 9px; }
 .warmup ol { display: grid; gap: 7px; list-style: none; padding-bottom: 12px; }
 .warmup li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; padding: 9px 10px; border-radius: 9px; background: var(--surface); font-size: 13px; }
 .warmup li p { grid-column: 1 / -1; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.calendarDay .warmup { margin: 0; padding-inline: 8px; }
+.calendarDay .warmup summary { flex-wrap: wrap; gap: 4px; padding-block: 6px; font-size: 12px; }
+.calendarDay .warmup li { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .muscleChart { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 9px; list-style: none; }
 .muscleChart > li {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 11px;
@@ -191,6 +194,14 @@ button.exercise { cursor: pointer; border-radius: 9px; }
 .notice { margin-bottom: 17px; }
 .safetyNote { margin-top: 14px; }
 .emptyState { padding: 11px 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
+.chatLog { display: grid; gap: 16px; max-height: 50vh; overflow-y: auto; margin: 16px 0; }
+.chatLog:empty { display: none; }
+.chatLog p { width: fit-content; max-width: min(91%, 65ch); padding: 10px 14px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; }
+.chatLog strong { display: block; margin-bottom: 4px; font-size: 12px; }
+.chatUser { margin-left: auto; background: var(--accent-soft); }
+.chatReply { margin-top: 7px; background: var(--soft); }
+label.consent { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; font-weight: 400; color: var(--muted); line-height: 1.5; }
+label.consent input { width: 17px; min-height: 17px; height: 17px; flex: 0 0 auto; margin-top: 2px; }
 .chart { display: flex; justify-content: space-between; gap: 10px; height: 160px; margin: 19px 0 14px; }
 .barWrap { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; flex: 1; gap: 7px; color: var(--muted); font-size: 12px; }
 .barWrap strong { font-size: 12px; color: var(--ink); }

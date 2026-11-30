@@ -1,12 +1,23 @@
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { generateProgram, questionnaireSchema } from "@/lib/ai";
-import { reserveGeneration, trainingContext, completeGeneration } from "@/lib/workouts";
+import { reserveGeneration, trainingContext, completeGeneration, programInclude, plannedWorkout } from "@/lib/workouts";
+import { readHealth } from "@/lib/health-policy";
 import { prisma } from "@/lib/prisma";
 import { readBody, assertSameOrigin, json, errorResponse, ApiError } from "@/lib/errors";
 import { experienceLevel, fitnessProfileSchema, sessionMinutes } from "@/lib/fitness-profile";
 export const maxDuration = 180;
 const schema = questionnaireSchema.extend({ requestId: z.string().uuid() });
+async function generationResponse(userId: string, programId: string | null, output: unknown, resumed = false) {
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+  const { policy } = readHealth(user.healthCoach, user.fitnessProfile ?? user.questionnaire);
+  let program = output;
+  if (policy.mode !== "normal" && programId) {
+    const saved = await prisma.program.findFirstOrThrow({ where: { id: programId, userId }, include: programInclude });
+    program = { title: saved.name, summary: policy.note, safetyNote: policy.note, days: saved.planWorkouts.map(day => plannedWorkout(user, day)) };
+  }
+  return json({ program, programId, resumed }, resumed ? 200 : 201);
+}
 export async function POST(request: Request) {
   let runId: string | undefined;
   const started = Date.now();
@@ -25,10 +36,10 @@ export async function POST(request: Request) {
     };
     const schedule = profile && { weekdays: profile.days, durationMinutes: input.durationMinutes };
     const run = await reserveGeneration(user.id, input, requestId); runId = run.id;
-    if (run.status === "completed") return json({ program: run.output, programId: run.programId, resumed: true });
+    if (run.status === "completed") return await generationResponse(user.id, run.programId, run.output, true);
     const result = await generateProgram(input, { ...await trainingContext(user.id), profile });
     const programId = await completeGeneration(user, run.id, input, result, schedule);
-    return json({ program: result.program, programId }, 201);
+    return await generationResponse(user.id, programId, result.program);
   } catch (error) {
     if (runId) await prisma.aiRun.updateMany({ where: { id: runId, status: "running" }, data: { status: "failed", latencyMs: Date.now() - started, error: error instanceof ApiError ? error.code : "internal_error" } }).catch(() => undefined);
     return errorResponse(error);

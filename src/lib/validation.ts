@@ -8,6 +8,7 @@ export const feedbackSchema = z.object({ sessionId: z.string().min(1), rating: z
 export const profileSchema = z.object({ name: z.string().trim().min(1).max(60), weeklyGoal: z.number().int().min(1).max(7), timezone: z.string().max(100).refine(value => { try { new Intl.DateTimeFormat("ru", { timeZone: value }); return true; } catch { return false; } }, "Некорректный часовой пояс") });
 export const profileUpdateSchema = profileSchema.extend({
   fitnessProfile: fitnessProfileSchema.optional(),
+  healthConsent: z.boolean().optional(),
   createPlan: z.boolean().optional(),
 }).refine(value => !value.createPlan || value.fitnessProfile, "Заполните профиль для составления плана.");
 

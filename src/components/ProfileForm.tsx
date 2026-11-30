@@ -7,11 +7,12 @@ import { goals, gymExercises, sessionMinutes, weekdays, type FitnessProfile, typ
 import type { DashboardData } from "@/lib/types";
 import styles from "@/app/page.module.css";
 
-export type ProfileUpdate = { name: string; timezone: string; weeklyGoal: number; fitnessProfile: FitnessProfile; createPlan: boolean };
+export type ProfileUpdate = { name: string; timezone: string; weeklyGoal: number; fitnessProfile: FitnessProfile; healthConsent: boolean; createPlan: boolean };
 const benchmarks = Object.entries(gymExercises) as [GymExercise, (typeof gymExercises)[GymExercise]][];
 
-export function ProfileForm({ user, busy, onSave, onTechnique }: {
+export function ProfileForm({ user, busy, onSave, onTechnique, healthConsent }: {
   user: DashboardData["user"];
+  healthConsent: boolean;
   busy: string;
   onSave: (profile: ProfileUpdate) => void;
   onTechnique: (exercise: ExerciseGuideItem) => void;
@@ -45,6 +46,7 @@ export function ProfileForm({ user, busy, onSave, onTechnique }: {
         heightCm: numeric("heightCm"), weightKg: numeric("weightKg"), age: numeric("age"), gymYears: numeric("gymYears"),
         sex: text("sex") as FitnessProfile["sex"], goal, days, benchmarks: workingSets, limitations: text("limitations"),
       },
+      healthConsent: fields.has("healthConsent"),
       createPlan: submitter?.value === "plan",
     });
   }
@@ -78,6 +80,7 @@ export function ProfileForm({ user, busy, onSave, onTechnique }: {
       </div>)}</div>
     </fieldset>
     <label>Физические ограничения<textarea name="limitations" maxLength={500} defaultValue={profile?.limitations ?? user.questionnaire?.limitations ?? ""} placeholder="Какие движения нужно исключить или адаптировать?" /></label>
+    <label className={styles.consent}><input type="checkbox" name="healthConsent" defaultChecked={healthConsent} />Разрешаю отправлять ограничения, тренировочный профиль и сообщения в Groq для автоматической коррекции плана.</label>
     <p className={styles.subtitle}>Пол можно указать для подбора вариантов вспомогательных упражнений. Вес и объём подбираются по цели, стажу и рабочим подходам.</p>
     {error && <p className={styles.notice} role="alert">{error}</p>}
     <div className={styles.actions}>

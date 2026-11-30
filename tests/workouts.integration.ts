@@ -9,6 +9,7 @@ import { PATCH as editWorkout } from "../src/app/api/workouts/[id]/route";
 import { GET as getMe } from "../src/app/api/me/route";
 import { PATCH as saveProfile } from "../src/app/api/profile/route";
 import { GET as getToday } from "../src/app/api/today/route";
+import { POST as chat, GET as chatHistory } from "../src/app/api/health-chat/route";
 import { currentWeekday, type FitnessProfile } from "../src/lib/fitness-profile";
 import type { DashboardData } from "../src/lib/types";
 import { movementKey } from "../src/lib/workout-load";
@@ -147,6 +148,127 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
       }), { params: Promise.resolve({ id: scheduled.id }) });
       assert.equal(cardioWorkout.status, 200);
       assert.equal((await startSession(user.id, scheduled.id)).session.exercises[0].reps, "1200");
+    });
+    await t.test("profile and chat automatically adapt existing plans and an active session across API failures", async () => {
+      const active = await prisma.workoutSession.findFirst({ where: { userId: user.id, cancelledAt: null, finishedAt: null } });
+      if (active) await closeSession(user.id, active.id, true);
+      const fetchBefore = globalThis.fetch;
+      const keyBefore = process.env.GROQ_API_KEY;
+      process.env.GROQ_API_KEY = "local-test-only";
+      const press = "Жим штанги лёжа";
+      let requests = 0;
+      let outage = false;
+      globalThis.fetch = async (url, init) => {
+        assert.equal(url, "https://api.groq.com/openai/v1/chat/completions");
+        const body = JSON.parse(String(init?.body));
+        assert.equal(body.response_format.json_schema.strict, true);
+        assert.ok(!body.messages[1].content.includes(user.authId));
+        requests++;
+        if (outage) return new Response(null, { status: 429 });
+        return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+          action: "select", names: [press], lightNames: [press], reason: "Снижен объём.", reply: "Оставлен облегчённый вариант.",
+        }) } }] });
+      };
+      const send = async (text: string, id = randomUUID()) => {
+        const response = await chat(new Request("http://localhost/api/health-chat", { method: "POST", body: JSON.stringify({ text, id, consent: true }) }));
+        assert.equal(response.status, 200);
+        return response.json();
+      };
+      try {
+        const current = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+        const profile = current.fitnessProfile as FitnessProfile;
+        const resp = await saveProfile(new Request("http://localhost/api/profile", { method: "PATCH", body: JSON.stringify({
+          name: "Test", weeklyGoal: 3, timezone: "Europe/Moscow", fitnessProfile: { ...profile, limitations: "Быстро устаю" }, healthConsent: true,
+        }) }));
+        assert.equal(resp.status, 200);
+        assert.equal(requests, 1);
+        const first: DashboardData = await (await getMe()).json();
+        const available = first.programs.flatMap(p => p.workouts).find(w => w.exercises.some(e => e.name === press))!;
+        assert.ok(available.exercises.every(e => e.name === press && e.sets === 1 && e.light));
+        const started = (await startSession(user.id, available.id)).session;
+        const key = randomUUID();
+        await send("Я сломал ногу на этой неделе", key);
+        await send("Я сломал ногу на этой неделе", key);
+        assert.equal(requests, 2);
+        assert.equal((await (await getMe()).json()).active.exercises.length, 0);
+        await assert.rejects(writeSet(user.id, started.id, { exerciseId: started.exercises[0].id, requestId: randomUUID(), reps: 1, weight: 0 }), /приостановлено/);
+        await closeSession(user.id, started.id, true);
+        await send("Прошло четыре недели, могу увеличить вес?");
+        await assert.rejects(startSession(user.id, available.id), /на паузе/);
+        await send("Врач разрешил только: Жим ногами в платформе; 2 кг; 1×6");
+        const adjusted: DashboardData = await (await getMe()).json();
+        const day = adjusted.programs.flatMap(p => p.workouts).find(w => w.exercises.some(e => e.weightCap === 2))!;
+        const legSession = (await startSession(user.id, day.id)).session;
+        const values = { exerciseId: legSession.exercises[0].id, requestId: randomUUID(), reps: 6, weight: 2 };
+        await assert.rejects(writeSet(user.id, legSession.id, { ...values, weight: 3 }), /превышают/);
+        await writeSet(user.id, legSession.id, values);
+        await assert.rejects(writeSet(user.id, legSession.id, { ...values, requestId: randomUUID() }), /превышают/);
+        outage = true;
+        const last = await send("Нога снова болит");
+        assert.match(last.turns.at(-1).reply, /Лимит/);
+        await assert.rejects(writeSet(user.id, legSession.id, { ...values, requestId: randomUUID() }), /приостановлено/);
+        assert.equal((await (await chatHistory()).json()).turns.at(-1).text, "Нога снова болит");
+        assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: other.id } })).healthCoach, null);
+        const requestCount = requests;
+        const offline = await chat(new Request("http://localhost/api/health-chat", { method: "POST", body: JSON.stringify({
+          id: randomUUID(), text: "Врач разрешил только: Жим ногами в платформе; 1 кг; 1×4", consent: false, prescription: true,
+        }) }));
+        assert.equal(offline.status, 200);
+        assert.equal((await offline.json()).turns.at(-1).failed, false);
+        assert.equal(requests, requestCount);
+      } finally {
+        globalThis.fetch = fetchBefore;
+        if (keyBefore === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = keyBefore;
+      }
+    });
+    await t.test("the schedule and resumed session both retain an adapted warmup for localized restrictions", async () => {
+      const current = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+      await prisma.workoutSession.updateMany({ where: { userId: user.id, cancelledAt: null, finishedAt: null }, data: { cancelledAt: new Date() } });
+      await prisma.user.update({ where: { id: user.id }, data: { healthCoach: { consent: false, pending: null, turns: [], policy: { mode: "normal", names: [], lightNames: [], note: "", dose: null } } } });
+      const report = async (limitations: string) => {
+        const response = await saveProfile(new Request("http://localhost/api/profile", { method: "PATCH", body: JSON.stringify({
+          name: "Test", weeklyGoal: 3, timezone: "Europe/Moscow", fitnessProfile: { ...current.fitnessProfile as FitnessProfile, sex: "unspecified", limitations },
+          healthConsent: false, createPlan: true,
+        }) }));
+        assert.equal(response.status, 200);
+        const next: DashboardData = await (await getMe()).json();
+        return next.programs.find(p => p.id === next.user.activeProgramId)!.workouts;
+      };
+      const kneeDays = await report("Ушиб колена");
+      assert.ok(kneeDays.some(day => day.exercises.length && day.warmup?.length));
+      assert.ok(kneeDays.every(day => day.exercises.every(e => e.muscleGroup !== "Ноги")));
+      const backup = kneeDays.find(day => day.exercises.length)!;
+      const { session } = await startSession(user.id, backup.id);
+      assert.deepEqual(session.warmup, backup.warmup);
+      assert.deepEqual((await startSession(user.id)).session.warmup, backup.warmup);
+      await closeSession(user.id, session.id, true);
+      // Start a separate scenario after the old injury was resolved.
+      await report("Врач снял все ограничения на тренировки");
+      const shoulderDays = await report("Растяжение большой круглой мышцы, исключить вертикальную тягу на месяц");
+      assert.ok(shoulderDays.some(day => day.exercises.some(e => e.muscleGroup === "Ноги")));
+      assert.ok(shoulderDays.every(day => day.exercises.every(e => !e.name.includes("Вертикальная тяга"))));
+      const restored = await report("");
+      assert.equal(restored.length, 3);
+      assert.ok(restored.every(day => day.exercises.length && day.warmup?.length));
+      assert.ok(restored.some(day => day.exercises.some(e => e.name.includes("Вертикальная тяга"))));
+
+      await report("Перелом ноги");
+      const restoredFromPause = await report("");
+      assert.ok(restoredFromPause.every(day => day.exercises.length && day.warmup?.length));
+
+      await report("Ушиб колена");
+      const keyBefore = process.env.GROQ_API_KEY;
+      delete process.env.GROQ_API_KEY;
+      try {
+        const reported = await chat(new Request("http://localhost/api/health-chat", { method: "POST", body: JSON.stringify({
+          id: randomUUID(), text: "Я сломал ногу сегодня", consent: true,
+        }) }));
+        assert.equal(reported.status, 200);
+      } finally {
+        if (keyBefore !== undefined) process.env.GROQ_API_KEY = keyBefore;
+      }
+      const stillPaused = await report("");
+      assert.ok(stillPaused.every(day => !day.exercises.length));
     });
   } finally {
     await prisma.user.deleteMany({ where: { id: { in: [user.id, other.id] } } });

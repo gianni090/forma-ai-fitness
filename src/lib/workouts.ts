@@ -3,6 +3,12 @@ import { prisma } from "./prisma";
 import { ApiError } from "./errors";
 import { type GeneratedProgram, type Questionnaire, type TrainingContext, inputHash, aiConfig } from "./ai";
 import { feedbackSchema, setLogSchema } from "./validation";
+import { adaptWorkout, doseWeight, permits, readHealth } from "./health-policy";
+import { exerciseCatalog } from "./exercise-catalog";
+import { primaryMuscle } from "./muscle-groups";
+import { planWarmup } from "./workout-warmup";
+import { goalOptions } from "./fitness-profile";
+import { z } from "zod";
 
 export const workoutInclude = { exercises: { include: { exercise: true }, orderBy: { order: "asc" as const } } } satisfies Prisma.PlanWorkoutInclude;
 export const programInclude = { planWorkouts: { include: workoutInclude, orderBy: { dayOfWeek: "asc" as const } }, versions: { orderBy: { version: "desc" as const }, take: 1 } } satisfies Prisma.ProgramInclude;
@@ -12,6 +18,25 @@ type FullWorkout = Prisma.PlanWorkoutGetPayload<{ include: typeof workoutInclude
 export function workoutDto(workout: FullWorkout) {
   return { id: workout.id, title: workout.title, day: workout.dayOfWeek, weekday: workout.weekday, durationMinutes: workout.durationMinutes, focus: workout.focus, exercises: workout.exercises.map(item => ({ ...item.exercise, muscleGroup: item.muscleGroup || item.exercise.muscleGroup, planExerciseId: item.id, sets: item.targetSets, reps: item.targetReps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes })) };
 }
+type HealthUser = Pick<User, "healthCoach" | "fitnessProfile" | "questionnaire" | "timezone">;
+const storedGoal = z.object({ goal: z.enum(goalOptions) });
+function trainingGoal(user: HealthUser) {
+  return storedGoal.safeParse(user.fitnessProfile).data?.goal
+    ?? storedGoal.safeParse(user.questionnaire).data?.goal ?? "health";
+}
+export function plannedWorkout(user: HealthUser, workout: FullWorkout) {
+  const dto = workoutDto(workout);
+  const { policy } = readHealth(user.healthCoach, user.fitnessProfile ?? user.questionnaire);
+  const dose = policy.dose;
+  if (policy.mode === "prescribed" && dose && !dto.exercises.some(item => permits(policy, item))) {
+    const movement = exerciseCatalog.find(item => item.name === dose.name);
+    if (movement && dto.exercises.some(item => primaryMuscle(item.muscleGroup) === primaryMuscle(movement.muscleGroup))) {
+      dto.exercises.push({ ...movement, id: "prescribed", planExerciseId: "prescribed", sets: dose.sets, reps: String(dose.reps), restSeconds: 120, notes: policy.note });
+    }
+  }
+  const adjusted = adaptWorkout(dto, policy, user.timezone);
+  return { ...adjusted, warmup: planWarmup(adjusted.exercises, trainingGoal(user), policy) };
+}
 export function sessionDto(session: FullSession) {
   return {
     id: session.id, planId: session.planWorkoutId, title: session.title || session.planWorkout?.title || "Тренировка",
@@ -19,6 +44,19 @@ export function sessionDto(session: FullSession) {
     exercises: session.exercises.map(item => ({ ...item.exercise, muscleGroup: item.muscleGroup || item.exercise.muscleGroup, sets: item.targetSets, reps: item.targetReps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes })),
     sets: session.exercises.flatMap(item => item.sets.map(set => ({ id: set.id, exerciseId: item.exerciseId, name: item.exercise.name, reps: set.reps, weight: Number(set.weight), durationSeconds: set.durationSeconds, completedAt: set.completedAt.toISOString(), requestId: set.clientKey }))),
     feedback: session.feedback[0] || null,
+  };
+}
+export function currentSession(user: HealthUser, session: FullSession) {
+  const dto = sessionDto(session);
+  if (session.finishedAt || session.cancelledAt) return { ...dto, warmup: [] };
+  const { policy } = readHealth(user.healthCoach, user.fitnessProfile ?? user.questionnaire);
+  const adjusted = adaptWorkout(dto, policy, user.timezone);
+  return { ...adjusted, warmup: planWarmup(adjusted.exercises, trainingGoal(user), policy) };
+}
+export function programDto(user: HealthUser, program: Prisma.ProgramGetPayload<{ include: typeof programInclude }>) {
+  const restricted = readHealth(user.healthCoach, user.fitnessProfile ?? user.questionnaire).policy.mode !== "normal";
+  return { id: program.id, name: program.name, archivedAt: program.archivedAt, createdAt: program.createdAt,
+    data: restricted ? null : program.versions[0]?.data, workouts: program.planWorkouts.map(day => plannedWorkout(user, day)),
   };
 }
 export async function locked<T>(userId: string, action: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
@@ -33,7 +71,7 @@ async function ownSession(tx: Prisma.TransactionClient, userId: string, id: stri
   return session;
 }
 async function snapshot(tx: Prisma.TransactionClient, session: FullSession) {
-  if (!session.planWorkoutId) return;
+  if (!session.planWorkoutId || (session.exercises.length && session.exercises.every(item => item.targetSets > 0))) return;
   const plan = await tx.planExercise.findMany({ where: { planWorkoutId: session.planWorkoutId } });
   for (const item of plan) {
     const existing = session.exercises.find(e => e.exerciseId === item.exerciseId);
@@ -44,16 +82,27 @@ async function snapshot(tx: Prisma.TransactionClient, session: FullSession) {
 }
 export async function startSession(userId: string, planId?: string) {
   return locked(userId, async tx => {
+    const user = await tx.user.findUniqueOrThrow({ where: { id: userId } });
     const active = await tx.workoutSession.findFirst({ where: { userId, finishedAt: null, cancelledAt: null }, orderBy: { startedAt: "desc" }, include: sessionInclude });
     if (active) {
       if (planId && planId !== active.planWorkoutId) throw new ApiError(409, "Сначала завершите или отмените текущую тренировку.");
       await snapshot(tx, active);
-      return { session: sessionDto(await ownSession(tx, userId, active.id)), resumed: true };
+      return { session: currentSession(user, await ownSession(tx, userId, active.id)), resumed: true };
     }
     const workout = await tx.planWorkout.findFirst({ where: { ...(planId ? { id: planId } : {}), program: { userId, archivedAt: null } }, include: workoutInclude, orderBy: { dayOfWeek: "asc" } });
     if (!workout || !workout.exercises.length) throw new ApiError(400, "Выберите день программы с упражнениями.");
-    const created = await tx.workoutSession.create({ data: { userId, title: workout.title, planWorkoutId: workout.id, exercises: { create: workout.exercises.map(item => ({ exerciseId: item.exerciseId, order: item.order, targetSets: item.targetSets, targetReps: item.targetReps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes, muscleGroup: item.muscleGroup })) } }, include: sessionInclude });
-    return { session: sessionDto(created), resumed: false };
+    const plan = plannedWorkout(user, workout);
+    if (!plan.exercises.length) throw new ApiError(409, "Эта тренировка на паузе из-за ограничений по здоровью.", "health_pause");
+    const exercises = [];
+    for (const [index, item] of plan.exercises.entries()) {
+      const { name, equipment, muscleGroup } = item;
+      const exerciseId = item.id === "prescribed"
+        ? (await tx.exercise.upsert({ where: { name_equipment: { name, equipment } }, create: { name, equipment, muscleGroup }, update: {} })).id
+        : item.id;
+      exercises.push({ exerciseId, order: index + 1, targetSets: item.sets, targetReps: item.reps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes, muscleGroup });
+    }
+    const created = await tx.workoutSession.create({ data: { userId, title: plan.title, planWorkoutId: workout.id, exercises: { create: exercises } }, include: sessionInclude });
+    return { session: currentSession(user, created), resumed: false };
   });
 }
 export async function writeSet(userId: string, sessionId: string, input: unknown, setId?: string) {
@@ -64,8 +113,18 @@ export async function writeSet(userId: string, sessionId: string, input: unknown
     const session = await ownSession(tx, userId, sessionId);
     if (session.finishedAt || session.cancelledAt) throw new ApiError(409, "Тренировка уже закрыта.");
     await snapshot(tx, session);
-    const item = await tx.sessionExercise.findUnique({ where: { sessionId_exerciseId: { sessionId, exerciseId: values.exerciseId } } });
+    const item = await tx.sessionExercise.findUnique({ where: { sessionId_exerciseId: { sessionId, exerciseId: values.exerciseId } }, include: { exercise: true, sets: true } });
     if (!item) throw new ApiError(400, "Упражнение отсутствует в тренировке.");
+    const user = await tx.user.findUniqueOrThrow({ where: { id: userId } });
+    const policy = readHealth(user.healthCoach, user.fitnessProfile ?? user.questionnaire).policy;
+    if (!permits(policy, item.exercise)) throw new ApiError(409, "Упражнение приостановлено по здоровью.", "health_pause");
+    if (policy.mode === "prescribed" && policy.dose) {
+      const existing = item.sets.some(set => set.id === setId || set.clientKey === values.requestId);
+      if (values.weight > doseWeight(policy, user.timezone)! || values.reps > policy.dose.reps || (!existing && item.sets.length >= policy.dose.sets))
+        throw new ApiError(400, "Вес, повторы или число подходов превышают указанное назначение.");
+    }
+    if (policy.lightNames.includes(item.exercise.name) && !setId && item.sets.some(set => set.clientKey !== values.requestId))
+      throw new ApiError(400, "В облегчённом варианте запланирован один подход.");
     if ((item.metric === "seconds") !== Boolean(values.durationSeconds)) throw new ApiError(400, "Для этого упражнения используйте правильную единицу измерения.");
     const data = { reps: values.reps, weight: values.weight, durationSeconds: values.durationSeconds ?? null };
     if (setId) {
@@ -74,7 +133,7 @@ export async function writeSet(userId: string, sessionId: string, input: unknown
     } else {
       await tx.setLog.upsert({ where: { sessionExerciseId_clientKey: { sessionExerciseId: item.id, clientKey: values.requestId } }, update: {}, create: { sessionExerciseId: item.id, clientKey: values.requestId, ...data } });
     }
-    return sessionDto(await ownSession(tx, userId, sessionId));
+    return currentSession(user, await ownSession(tx, userId, sessionId));
   });
 }
 export async function deleteSet(userId: string, sessionId: string, setId: string) {
@@ -83,7 +142,8 @@ export async function deleteSet(userId: string, sessionId: string, setId: string
     if (session.finishedAt || session.cancelledAt) throw new ApiError(409, "Тренировка уже закрыта.");
     const result = await tx.setLog.deleteMany({ where: { id: setId, sessionExercise: { sessionId } } });
     if (!result.count) throw new ApiError(404, "Подход не найден.");
-    return sessionDto(await ownSession(tx, userId, sessionId));
+    const user = await tx.user.findUniqueOrThrow({ where: { id: userId } });
+    return currentSession(user, await ownSession(tx, userId, sessionId));
   });
 }
 export async function closeSession(userId: string, id: string, cancel = false) {
@@ -113,7 +173,7 @@ export async function trainingContext(userId: string): Promise<TrainingContext> 
   ]);
   return { workouts: sessions.map(session => ({ date: session.finishedAt!.toISOString(), sets: session.exercises.reduce((sum, item) => sum + item.sets.length, 0), volume: session.exercises.reduce((sum, item) => sum + item.sets.reduce((n, set) => n + set.reps * Number(set.weight), 0), 0) })), feedback };
 }
-async function consume(tx: Prisma.TransactionClient, key: string, max: number, resetAt: Date) {
+export async function consume(tx: Prisma.TransactionClient, key: string, max: number, resetAt: Date) {
   const current = await tx.rateLimit.findUnique({ where: { key } });
   const live = current && current.resetAt > new Date();
   if (live && current.count >= max) throw new ApiError(429, "Лимит генераций исчерпан. Повторите позже.", "quota_exceeded");

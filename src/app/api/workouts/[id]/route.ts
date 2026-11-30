@@ -1,12 +1,23 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
-import { locked, programInclude } from "@/lib/workouts";
+import { locked, programInclude, workoutDto, workoutInclude } from "@/lib/workouts";
+import { prisma } from "@/lib/prisma";
 import { generatedProgramSchema, equipmentOptions } from "@/lib/ai";
 import { readBody, assertSameOrigin, json, errorResponse, ApiError } from "@/lib/errors";
 import { targetLimit } from "@/lib/exercise-catalog";
 const exercise = z.object({ name: z.string().trim().min(2).max(100), muscleGroup: z.string().trim().min(2).max(40), equipment: z.enum(equipmentOptions), sets: z.number().int().min(1).max(8), reps: z.string().regex(/^\d+(?:[-–]\d+)?$/), restSeconds: z.number().int().min(15).max(300), metric: z.enum(["reps", "seconds"]), notes: z.string().max(300) });
 const schema = z.object({ title: z.string().trim().min(2).max(100), exercises: z.array(exercise).min(1).max(12) });
+export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
+  try {
+    const user = await requireUser();
+    const workout = await prisma.planWorkout.findFirst({
+      where: { id: (await context.params).id, program: { userId: user.id, archivedAt: null } }, include: workoutInclude,
+    });
+    if (!workout) throw new ApiError(404, "Тренировка не найдена.");
+    return json({ baseWorkout: workoutDto(workout) });
+  } catch (error) { return errorResponse(error); }
+}
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
     assertSameOrigin(request); const user = await requireUser(); const id = (await context.params).id;

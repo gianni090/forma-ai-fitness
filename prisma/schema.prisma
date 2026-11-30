@@ -17,6 +17,7 @@ model User {
   timezone String    @default("Europe/Moscow")
   questionnaire Json?
   fitnessProfile Json?
+  healthCoach Json?
   activeProgramId String?
   programs  Program[]
   sessions  WorkoutSession[]

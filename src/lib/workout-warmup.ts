@@ -1,7 +1,8 @@
 import type { FitnessProfile } from "./fitness-profile";
+import type { HealthPolicy } from "./health-policy";
 import { primaryMuscle } from "./muscle-groups";
 
-type WarmupStep = { title: string; minutes: number; instructions: string };
+export type WarmupStep = { title: string; minutes: number; instructions: string };
 const cardio = {
   fat_loss: { title: "Дорожка или эллипс", minutes: 20, instructions: "Начните спокойно, затем немного прибавьте темп. Если тренируетесь дома, подойдёт ходьба. Оставьте силы на рабочие подходы." },
   muscle: { title: "Лёгкая ходьба", minutes: 10, instructions: "Ходьба на дорожке или по залу в разговорном темпе." },
@@ -31,4 +32,23 @@ export function workoutWarmup(exercises: { name: string; muscleGroup: string }[]
     { title: "Лёгкая резинка", minutes: 3, instructions: bands.join(" ") || "Сделайте несколько плавных повторов первого движения с лёгкой резинкой или без сопротивления." },
     ...(first ? [{ title: "Пробные подходы", minutes: 3, instructions: `«${first.name}»: один-два спокойных подхода с лёгкой нагрузкой перед рабочими.` }] : []),
   ];
+}
+
+export function planWarmup(exercises: { name: string; muscleGroup: string; light?: boolean }[], goal: FitnessProfile["goal"], policy: HealthPolicy): WarmupStep[] {
+  const first = exercises[0];
+  if (!first) return [];
+  if (policy.mode === "prescribed") return [{
+    title: "Настройка оборудования",
+    minutes: 2,
+    instructions: `«${first.name}»: подготовьте оборудование и следуйте указанному назначению, включая рекомендации по разминке.`,
+  }];
+  const standard = policy.mode === "normal" || policy.mode === "noJumps" || policy.mode === "targeted";
+  if (standard && !policy.limits?.some(limit => limit.kind !== "dental")) return workoutWarmup(exercises, goal);
+  return [{
+    title: "Подготовка к первому движению",
+    minutes: 3,
+    instructions: first.light
+      ? `«${first.name}»: настройте оборудование и проверьте исходное положение перед запланированным облегчённым подходом.`
+      : `«${first.name}»: настройте оборудование и начните с плавного пробного движения с минимальным сопротивлением. Прекратите движение при боли или усилении симптомов.`,
+  }];
 }

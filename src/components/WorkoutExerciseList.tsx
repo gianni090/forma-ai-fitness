@@ -40,7 +40,7 @@ export function WorkoutExerciseList({ exercises, active, onTechnique, references
         <span className={styles.exerciseInfo}>
           <strong>{item.name}</strong>
           <small>{item.sets} × {exerciseTarget(item)} · отдых {formatDuration(item.restSeconds)}</small>
-          {!isActivity && <small className={styles.weightHint}>{item.equipment === "Без оборудования" ? "Собственный вес"
+          {!isActivity && <small className={styles.weightHint}>{item.light ? "Облегчённый подход · без ориентира по прежнему весу" : item.weightCap !== undefined ? `По назначению · до ${kilograms.format(item.weightCap)} кг` : item.equipment === "Без оборудования" ? "Собственный вес"
             : item.metric === "seconds" ? "Выберите комфортный вес"
               : load !== undefined ? `Ориентир веса · ${kilograms.format(load)} кг${item.equipment === "Гантели" ? " на гантель" : ""}`
               : "Ориентир веса появится после записи подхода"}</small>}
