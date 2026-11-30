@@ -16,6 +16,7 @@ model User {
   weeklyGoal Int     @default(3)
   timezone String    @default("Europe/Moscow")
   questionnaire Json?
+  fitnessProfile Json?
   activeProgramId String?
   programs  Program[]
   sessions  WorkoutSession[]
@@ -50,6 +51,8 @@ model PlanWorkout {
   programId String
   title     String
   dayOfWeek Int
+  weekday   Int?
+  durationMinutes Int?
   focus     String @default("")
   program   Program @relation(fields: [programId], references: [id], onDelete: Cascade)
   exercises PlanExercise[]

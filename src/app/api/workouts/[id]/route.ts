@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { locked, programInclude } from "@/lib/workouts";
 import { generatedProgramSchema, equipmentOptions } from "@/lib/ai";
 import { readBody, assertSameOrigin, json, errorResponse, ApiError } from "@/lib/errors";
+import { targetLimit } from "@/lib/exercise-catalog";
 const exercise = z.object({ name: z.string().trim().min(2).max(100), muscleGroup: z.string().trim().min(2).max(40), equipment: z.enum(equipmentOptions), sets: z.number().int().min(1).max(8), reps: z.string().regex(/^\d+(?:[-–]\d+)?$/), restSeconds: z.number().int().min(15).max(300), metric: z.enum(["reps", "seconds"]), notes: z.string().max(300) });
 const schema = z.object({ title: z.string().trim().min(2).max(100), exercises: z.array(exercise).min(1).max(12) });
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
@@ -12,7 +13,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     const parsed = schema.safeParse(await readBody(request)); if (!parsed.success) throw new ApiError(400, "Проверьте упражнения: подходы 1–8, отдых 15–300 секунд, повторы числом или диапазоном.");
     const names = new Set(parsed.data.exercises.map(item => item.name.toLocaleLowerCase("ru")));
     if (names.size !== parsed.data.exercises.length) throw new ApiError(400, "Упражнения не должны повторяться.");
-    for (const item of parsed.data.exercises) { const [low, high = low] = item.reps.split(/[-–]/).map(Number); if (low < 1 || high < low || high > (item.metric === "seconds" ? 600 : 100)) throw new ApiError(400, "Проверьте диапазон повторов или секунд."); }
+    for (const item of parsed.data.exercises) { const [low, high = low] = item.reps.split(/[-–]/).map(Number); if (low < 1 || high < low || high > targetLimit(item.metric, item.muscleGroup)) throw new ApiError(400, "Проверьте диапазон повторов или секунд."); }
     await locked(user.id, async tx => {
       const workout = await tx.planWorkout.findFirst({ where: { id, program: { userId: user.id, archivedAt: null } } }); if (!workout) throw new ApiError(404, "Тренировка не найдена.");
       if (await tx.workoutSession.findFirst({ where: { userId: user.id, planWorkoutId: id, finishedAt: null, cancelledAt: null } })) throw new ApiError(409, "Закройте текущую тренировку перед редактированием этого дня.");

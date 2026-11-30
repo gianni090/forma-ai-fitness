@@ -7,6 +7,11 @@ import { ApiError } from "../src/lib/errors";
 import type { GeneratedProgram, Questionnaire } from "../src/lib/ai";
 import { PATCH as editWorkout } from "../src/app/api/workouts/[id]/route";
 import { GET as getMe } from "../src/app/api/me/route";
+import { PATCH as saveProfile } from "../src/app/api/profile/route";
+import { GET as getToday } from "../src/app/api/today/route";
+import { currentWeekday, type FitnessProfile } from "../src/lib/fitness-profile";
+import type { DashboardData } from "../src/lib/types";
+import { movementKey } from "../src/lib/workout-load";
 if (process.env.INTEGRATION_TESTS !== "true") throw new Error("Run integration tests only against a dedicated test DB with INTEGRATION_TESTS=true.");
 test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", async t => {
   Object.assign(process.env, { NODE_ENV: "test", AUTH_DEMO_MODE: "true", OPENROUTER_API_KEY: "test-only", AI_PROVIDER: "openrouter", AI_DAILY_LIMIT: "2" });
@@ -37,6 +42,8 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
       const values = { exerciseId: squatId, reps: 8, weight: 10, requestId: randomUUID() };
       const result = await Promise.all(Array.from({ length: 4 }, () => writeSet(user.id, sessionId, values)));
       assert.ok(result.every(session => session.sets.length === 1)); setId = result[0].sets[0].id;
+      assert.equal(new Set(result.map(session => session.sets[0].completedAt)).size, 1);
+      assert.ok(result.every(session => session.sets[0].requestId === values.requestId));
     });
     await t.test("timed sets use seconds; corrections and removal work", async () => {
       await assert.rejects(writeSet(user.id, sessionId, { exerciseId: plankId, reps: 30, weight: 0, requestId: randomUUID() }), error => error instanceof ApiError && error.status === 400);
@@ -97,6 +104,49 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
     await t.test("public production requests cannot use the demo account", async () => {
       Object.assign(process.env, { NODE_ENV: "production" }); delete process.env.NEXT_PUBLIC_SUPABASE_URL; delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
       const response = await getMe(); assert.equal(response.status, 503); Object.assign(process.env, { NODE_ENV: "test" });
+    });
+    await t.test("builds a weekly plan from the saved profile and observes the selected days", async () => {
+      const today = currentWeekday(new Date(), "Europe/Moscow");
+      const tomorrow = today % 7 + 1;
+      const profile: FitnessProfile = {
+        heightCm: 178, weightKg: 73.5, age: 22, gymYears: 2, goal: "muscle", sex: "female",
+        days: [tomorrow], benchmarks: { benchPress: { weightKg: 40, reps: 6 } }, limitations: "Без прыжков",
+      };
+      const save = (fitnessProfile: FitnessProfile) => saveProfile(new Request("http://localhost/api/profile", {
+        method: "PATCH",
+        body: JSON.stringify({ name: "Test", timezone: "Europe/Moscow", weeklyGoal: fitnessProfile.days.length, fitnessProfile, createPlan: true }),
+      }));
+      assert.equal((await save(profile)).status, 200);
+      assert.equal((await (await getToday()).json()).workout, null);
+      const initial: DashboardData = await (await getMe()).json();
+      const first = initial.programs.find(item => item.id === initial.user.activeProgramId)?.workouts[0];
+      assert.ok(first);
+      assert.equal(first.weekday, tomorrow);
+      assert.match(first.exercises.find(item => item.name === "Жим штанги лёжа")!.notes, /40 кг × 6/);
+      assert.ok(first.exercises.some(item => item.name === "Разведение гантелей лёжа"));
+      assert.deepEqual(initial.user.fitnessProfile, profile);
+      assert.deepEqual(initial.weightReferences?.[movementKey({ name: "Жим штанги лёжа", equipment: "Штанга" })], { weight: 40, reps: 6 });
+      assert.ok(initial.stats.muscleSets?.some(item => item.group === "Ноги" && item.count > 0));
+
+      const days = [tomorrow, today, (today + 2) % 7 + 1];
+      assert.equal((await save({ ...profile, days })).status, 200);
+      const next: DashboardData = await (await getMe()).json();
+      const workouts = next.programs.find(item => item.id === next.user.activeProgramId)?.workouts;
+      assert.deepEqual(workouts?.map(item => item.weekday), [...days].sort((a, b) => a - b));
+      assert.ok(workouts?.every(item => item.durationMinutes! < first.durationMinutes! && item.exercises.length < first.exercises.length));
+      const scheduled = (await (await getToday()).json()).workout;
+      assert.equal(scheduled.weekday, today);
+      const { session } = await startSession(user.id, scheduled.id);
+      assert.equal(session.planId, scheduled.id);
+      assert.ok(session.exercises.length);
+      await closeSession(user.id, session.id, true);
+      const cardioWorkout = await editWorkout(new Request("http://localhost/api/workouts/" + scheduled.id, {
+        method: "PATCH", body: JSON.stringify({ title: "Кардио", exercises: [
+          { name: "Ходьба на беговой дорожке", equipment: "Тренажёры", muscleGroup: "Кардио", sets: 1, reps: "1200", restSeconds: 60, metric: "seconds", notes: "" },
+        ] }),
+      }), { params: Promise.resolve({ id: scheduled.id }) });
+      assert.equal(cardioWorkout.status, 200);
+      assert.equal((await startSession(user.id, scheduled.id)).session.exercises[0].reps, "1200");
     });
   } finally {
     await prisma.user.deleteMany({ where: { id: { in: [user.id, other.id] } } });

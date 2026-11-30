@@ -1,4 +1,5 @@
 "use client";
+import { ThemeToggle } from "./ThemeToggle";
 import { useState, type FormEvent } from "react";
 import { request } from "@/lib/client";
 import styles from "@/app/page.module.css";
@@ -15,7 +16,7 @@ export function AuthPanel({ onAuthenticated, reset = false, initialMessage = "" 
     } catch (error) { setMessage(error instanceof Error ? error.message : "Ошибка входа."); }
     finally { setBusy(false); }
   }
-  return <main className={styles.authShell}><section className={styles.authCard}><div className={styles.brand}><span className={styles.brandMark}>↗</span>Forma</div><p className={styles.eyebrow}>ПЕРСОНАЛЬНЫЙ ДНЕВНИК ТРЕНИРОВОК</p><h1>{mode === "signup" ? "Создайте аккаунт" : mode === "forgot" ? "Восстановить доступ" : mode === "reset" ? "Новый пароль" : "Вернитесь к своему прогрессу"}</h1><p className={styles.subtitle}>Ваша программа, результаты и рекомендации — в одном месте.</p><form className={styles.stack} onSubmit={submit}>
+  return <main className={styles.authShell}><section className={styles.authCard}><div className={styles.authHeader}><div className={styles.brand}><span className={styles.brandMark} aria-hidden="true" />Forma</div><ThemeToggle /></div><p className={styles.eyebrow}>ПЕРСОНАЛЬНЫЙ ДНЕВНИК ТРЕНИРОВОК</p><h1>{mode === "signup" ? "Создайте аккаунт" : mode === "forgot" ? "Восстановить доступ" : mode === "reset" ? "Новый пароль" : "Вернитесь к своему прогрессу"}</h1><p className={styles.subtitle}>Ваша программа, результаты и рекомендации — в одном месте.</p><form className={styles.stack} onSubmit={submit}>
     {mode === "signup" && <label>Имя<input autoComplete="given-name" required maxLength={60} value={name} onChange={e => setName(e.target.value)} /></label>}
     {mode !== "reset" && <label>Email<input type="email" autoComplete="email" required value={email} onChange={e => setEmail(e.target.value)} /></label>}
     {mode !== "forgot" && <label>Пароль<input type="password" minLength={8} maxLength={128} autoComplete={mode === "signin" ? "current-password" : "new-password"} required value={password} onChange={e => setPassword(e.target.value)} /></label>}

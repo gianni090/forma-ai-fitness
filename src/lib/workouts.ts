@@ -10,14 +10,14 @@ export const sessionInclude = { planWorkout: { select: { title: true } }, exerci
 type FullSession = Prisma.WorkoutSessionGetPayload<{ include: typeof sessionInclude }>;
 type FullWorkout = Prisma.PlanWorkoutGetPayload<{ include: typeof workoutInclude }>;
 export function workoutDto(workout: FullWorkout) {
-  return { id: workout.id, title: workout.title, day: workout.dayOfWeek, focus: workout.focus, exercises: workout.exercises.map(item => ({ ...item.exercise, muscleGroup: item.muscleGroup || item.exercise.muscleGroup, planExerciseId: item.id, sets: item.targetSets, reps: item.targetReps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes })) };
+  return { id: workout.id, title: workout.title, day: workout.dayOfWeek, weekday: workout.weekday, durationMinutes: workout.durationMinutes, focus: workout.focus, exercises: workout.exercises.map(item => ({ ...item.exercise, muscleGroup: item.muscleGroup || item.exercise.muscleGroup, planExerciseId: item.id, sets: item.targetSets, reps: item.targetReps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes })) };
 }
 export function sessionDto(session: FullSession) {
   return {
     id: session.id, planId: session.planWorkoutId, title: session.title || session.planWorkout?.title || "Тренировка",
     startedAt: session.startedAt.toISOString(), finishedAt: session.finishedAt?.toISOString(), cancelledAt: session.cancelledAt?.toISOString(),
     exercises: session.exercises.map(item => ({ ...item.exercise, muscleGroup: item.muscleGroup || item.exercise.muscleGroup, sets: item.targetSets, reps: item.targetReps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes })),
-    sets: session.exercises.flatMap(item => item.sets.map(set => ({ id: set.id, exerciseId: item.exerciseId, name: item.exercise.name, reps: set.reps, weight: Number(set.weight), durationSeconds: set.durationSeconds, completedAt: set.completedAt.toISOString() }))),
+    sets: session.exercises.flatMap(item => item.sets.map(set => ({ id: set.id, exerciseId: item.exerciseId, name: item.exercise.name, reps: set.reps, weight: Number(set.weight), durationSeconds: set.durationSeconds, completedAt: set.completedAt.toISOString(), requestId: set.clientKey }))),
     feedback: session.feedback[0] || null,
   };
 }
@@ -135,10 +135,14 @@ export async function reserveGeneration(userId: string, input: Questionnaire, re
     return tx.aiRun.create({ data: { userId, ...config, requestKey: `${userId}:${requestId}`, inputHash: inputHash(input), status: "running", latencyMs: 0 } });
   });
 }
-export async function persistProgram(tx: Prisma.TransactionClient, userId: string, program: GeneratedProgram, source: string) {
+export type WeeklySchedule = { weekdays: number[]; durationMinutes: number };
+export async function persistProgram(tx: Prisma.TransactionClient, userId: string, program: GeneratedProgram, source: string, schedule?: WeeklySchedule) {
   const created = await tx.program.create({ data: { userId, name: program.title } });
   for (const day of program.days) {
-    const workout = await tx.planWorkout.create({ data: { programId: created.id, title: day.title, focus: day.focus, dayOfWeek: day.day } });
+    const workout = await tx.planWorkout.create({ data: {
+      programId: created.id, title: day.title, focus: day.focus, dayOfWeek: day.day,
+      weekday: schedule?.weekdays[day.day - 1], durationMinutes: schedule?.durationMinutes,
+    } });
     for (const [index, item] of day.exercises.entries()) {
       const exercise = await tx.exercise.upsert({ where: { name_equipment: { name: item.name, equipment: item.equipment } }, update: {}, create: { name: item.name, muscleGroup: item.muscleGroup, equipment: item.equipment } });
       await tx.planExercise.create({ data: { planWorkoutId: workout.id, exerciseId: exercise.id, order: index + 1, targetSets: item.sets, targetReps: item.reps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes, muscleGroup: item.muscleGroup } });
@@ -148,9 +152,9 @@ export async function persistProgram(tx: Prisma.TransactionClient, userId: strin
   await tx.user.update({ where: { id: userId }, data: { activeProgramId: created.id } });
   return created;
 }
-export async function completeGeneration(user: User, runId: string, input: Questionnaire, result: { program: GeneratedProgram; provider: string; latencyMs: number }) {
+export async function completeGeneration(user: User, runId: string, input: Questionnaire, result: { program: GeneratedProgram; provider: string; latencyMs: number }, schedule?: WeeklySchedule) {
   return locked(user.id, async tx => {
-    const program = await persistProgram(tx, user.id, result.program, result.provider);
+    const program = await persistProgram(tx, user.id, result.program, result.provider, schedule);
     await tx.aiRun.update({ where: { id: runId }, data: { status: "completed", output: result.program as unknown as Prisma.InputJsonValue, latencyMs: result.latencyMs, programId: program.id } });
     await tx.user.update({ where: { id: user.id }, data: { questionnaire: input as unknown as Prisma.InputJsonValue } });
     return program.id;
