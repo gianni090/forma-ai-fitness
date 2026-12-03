@@ -12,6 +12,7 @@ import { GET as getToday } from "../src/app/api/today/route";
 import { POST as chat, GET as chatHistory } from "../src/app/api/health-chat/route";
 import { currentWeekday, type FitnessProfile } from "../src/lib/fitness-profile";
 import type { DashboardData } from "../src/lib/types";
+import type { HealthIntake } from "../src/lib/health-intake";
 import { movementKey } from "../src/lib/workout-load";
 if (process.env.INTEGRATION_TESTS !== "true") throw new Error("Run integration tests only against a dedicated test DB with INTEGRATION_TESTS=true.");
 test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", async t => {
@@ -269,6 +270,155 @@ test("PostgreSQL ownership, concurrency, snapshots, idempotency and quotas", asy
       }
       const stillPaused = await report("");
       assert.ok(stillPaused.every(day => !day.exercises.length));
+    });
+    await t.test("profile keeps the week for routine reports, excludes exact exercises and caps doctor-approved walking", async () => {
+      const current = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+      await prisma.user.update({ where: { id: user.id }, data: { healthCoach: { consent: false, pending: null, turns: [], policy: { mode: "normal", names: [], lightNames: [], note: "", dose: null } } } });
+      const report = async (limitations: string, excludedExercises: string[] = []) => {
+        const response = await saveProfile(new Request("http://localhost/api/profile", { method: "PATCH", body: JSON.stringify({
+          name: "Test", weeklyGoal: 3, timezone: "Europe/Moscow", fitnessProfile: { ...current.fitnessProfile as FitnessProfile, limitations, excludedExercises },
+          healthConsent: false, createPlan: true,
+        }) }));
+        assert.equal(response.status, 200);
+        const next: DashboardData = await (await getMe()).json();
+        return next.programs.find(p => p.id === next.user.activeProgramId)!.workouts;
+      };
+      for (const note of ["насморк", "Сегодня выпал молочный зуб"]) {
+        const days = await report(note);
+        assert.equal(days.length, 3);
+        assert.ok(days.every(day => day.exercises.length && day.warmup?.length));
+      }
+      const foot = await report("Коррекция плосковальгусной деформации, нельзя приседать со штангой, но разрешён жим ногами", ["Жим штанги лёжа"]);
+      assert.ok(foot.some(day => day.exercises.some(e => e.name === "Жим ногами в платформе")));
+      assert.ok(foot.every(day => day.exercises.every(e => e.name !== "Жим штанги лёжа")));
+
+      const pending = await report("Проблемы с сердцем");
+      assert.deepEqual(pending.map(day => day.weekday), foot.map(day => day.weekday));
+      assert.ok(pending.every(day => !day.exercises.length));
+      const approved = await report("Кардиолог разрешил спокойную ходьбу на беговой дорожке не более 10 минут");
+      assert.deepEqual(approved.map(day => day.weekday), foot.map(day => day.weekday));
+      assert.ok(approved.every(day => day.durationMinutes === 10 && day.exercises.length === 1 && day.exercises[0].timeCap === 600));
+      const { session } = await startSession(user.id, approved[0].id);
+      assert.ok("timeCap" in session.exercises[0]);
+      assert.equal(session.exercises[0].timeCap, 600);
+      const values = { exerciseId: session.exercises[0].id, requestId: randomUUID(), reps: 0, weight: 0, durationSeconds: 600 };
+      await assert.rejects(writeSet(user.id, session.id, { ...values, durationSeconds: 601 }), /превышают/);
+      await writeSet(user.id, session.id, values);
+      await assert.rejects(writeSet(user.id, session.id, { ...values, requestId: randomUUID() }), /превышают/);
+      await closeSession(user.id, session.id);
+    });
+    await t.test("structured clearance preserves the week, schedules only approved days and protects journal limits", async () => {
+      const localToday = currentWeekday(new Date(), "Europe/Moscow");
+      const otherDay = localToday % 7 + 1;
+      const exercise = "Кардио на горизонтальном велотренажёре";
+      const base: HealthIntake = {
+        contexts: ["cardiac"], redFlags: [], diagnoses: "Гипертония", affectedAreas: "", operations: "", devices: "",
+        symptoms: "", movementLimits: "", purpose: "Повседневная выносливость", previousActivity: "sedentary", tolerance: "Ходьба по залу",
+        medication: "По назначению врача", readings: "", clearance: "unknown", aerobic: null,
+      };
+      const current = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+      await prisma.user.update({ where: { id: user.id }, data: { healthCoach: { consent: false, pending: null, turns: [], policy: { mode: "normal", names: [], lightNames: [], note: "", dose: null } } } });
+      const saveIntake = async (healthIntake: HealthIntake) => {
+        const response = await saveProfile(new Request("http://localhost/api/profile", { method: "PATCH", body: JSON.stringify({
+          name: "Test", weeklyGoal: 2, timezone: "Europe/Moscow", fitnessProfile: { ...current.fitnessProfile as FitnessProfile, days: [localToday, otherDay], limitations: "", healthIntake },
+          healthConsent: false, createPlan: true,
+        }) }));
+        assert.equal(response.status, 200);
+        const next: DashboardData = await (await getMe()).json();
+        assert.deepEqual(next.user.fitnessProfile?.healthIntake, healthIntake);
+        return next.programs.find(p => p.id === next.user.activeProgramId)!.workouts;
+      };
+      const held = await saveIntake(base);
+      assert.equal(held.length, 2);
+      assert.ok(held.every(day => !day.exercises.length));
+      const keyBefore = process.env.GROQ_API_KEY;
+      process.env.GROQ_API_KEY = "local-test-only";
+      try {
+        const answer = await chat(new Request("http://localhost/api/health-chat", { method: "POST", body: JSON.stringify({
+          id: randomUUID(), text: "Составь недельный план тренировок", consent: true,
+        }) }));
+        const reply: string = (await answer.json()).turns.at(-1).reply;
+        assert.match(reply, /Что кардиолог разрешил.*\?/);
+        assert.doesNotMatch(reply, /220\s*[-−—]/);
+      } finally {
+        if (keyBefore === undefined) delete process.env.GROQ_API_KEY;
+        else process.env.GROQ_API_KEY = keyBefore;
+      }
+      const approved: HealthIntake = { ...base, clearance: "restricted", aerobic: { exercise, minutes: 12, weekdays: [localToday], intensity: "light", pulseCap: 105 } };
+      const week = await saveIntake(approved);
+      const today = week.find(day => day.weekday === localToday)!;
+      const rest = week.find(day => day.weekday === otherDay)!;
+      assert.equal(today.exercises[0].name, exercise);
+      assert.equal(today.exercises[0].timeCap, 720);
+      assert.equal(today.exercises[0].technique?.length, 3);
+      assert.equal(rest.exercises.length, 0);
+      await assert.rejects(startSession(user.id, rest.id), /на паузе/);
+      const { session } = await startSession(user.id, today.id);
+      const values = { exerciseId: session.exercises[0].id, requestId: randomUUID(), reps: 0, weight: 0, durationSeconds: 720 };
+      await assert.rejects(writeSet(user.id, session.id, { ...values, durationSeconds: 721 }), /превышают/);
+      await writeSet(user.id, session.id, values);
+      await closeSession(user.id, session.id);
+      await assert.rejects(startSession(user.id, today.id), /уже записано/);
+      assert.ok((await saveIntake({ ...approved, redFlags: ["chestPain"] })).every(day => !day.exercises.length));
+    });
+    await t.test("chat saves the requested Friday workout once, transfers it and preserves other days", async () => {
+      await prisma.user.update({ where: { id: user.id }, data: { healthCoach: { consent: false, pending: null, turns: [], policy: { mode: "normal", names: [], lightNames: [], note: "", dose: null } } } });
+      const userRecord = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+      const profile = { ...userRecord.fitnessProfile as FitnessProfile, days: [2, 4, 7], goal: "fat_loss", limitations: "", healthIntake: null };
+      const prepared = await saveProfile(new Request("http://localhost/api/profile", { method: "PATCH", body: JSON.stringify({
+        name: "Тест календаря", timezone: "Europe/Moscow", weeklyGoal: 3, fitnessProfile: profile, createPlan: true, healthConsent: false,
+      }) }));
+      assert.equal(prepared.status, 200);
+      const send = async (text: string, id = randomUUID()) => {
+        const response = await chat(new Request("http://localhost/api/health-chat", { method: "POST", body: JSON.stringify({ text, id, consent: false }) }));
+        assert.equal(response.status, 200);
+        return (await response.json()).turns.at(-1).reply as string;
+      };
+      const read = async () => {
+        const data: DashboardData = await (await getMe()).json();
+        return data.programs.find(p => p.id === data.user.activeProgramId)!.workouts;
+      };
+      const original = await read();
+      const id = randomUUID();
+      const text = "Добавь мне на пятницу 6 упражнений на пресс с собственным весом, без кардио, не более часа.";
+      assert.match(await send(text, id), /Расписание сохранено/);
+      assert.match(await send(text, id), /Расписание сохранено/);
+      const scheduled = await read();
+      assert.deepEqual(scheduled.map(day => day.weekday), [2, 4, 5, 7]);
+      const friday = scheduled.find(day => day.weekday === 5)!;
+      assert.equal(friday.exercises.length, 6);
+      assert.ok(friday.exercises.every(item => item.muscleGroup === "Кор" && item.equipment === "Без оборудования" && item.sets === 4));
+      assert.ok(friday.durationMinutes! <= 60 && friday.warmup?.every(step => !/дорожк|эллипс/i.test(step.title)));
+      assert.deepEqual(scheduled.find(day => day.weekday === 2)?.exercises.map(item => item.id), original[0].exercises.map(item => item.id));
+      assert.deepEqual(scheduled.find(day => day.weekday === 2)?.warmup, original[0].warmup);
+      assert.match(await send("Перенеси пятницу на субботу"), /Перенёс/);
+      const moved = await read();
+      assert.equal(moved.find(day => day.weekday === 6)?.id, friday.id);
+      assert.ok(!moved.some(day => day.weekday === 5));
+      assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: other.id } })).activeProgramId, null);
+      const oldFetch = globalThis.fetch;
+      const keyBefore = process.env.GROQ_API_KEY;
+      await prisma.rateLimit.deleteMany({ where: { key: `${user.id}:health:minute` } });
+      process.env.GROQ_API_KEY = "local-test-only";
+      globalThis.fetch = async () => Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({
+        action: "keep", names: [], lightNames: [], reason: "", reply: "Готовлю замену",
+        edit: { operation: "update", day: 6, toDay: 0, names: ["Жим Палофа на блоке"], removeNames: ["Планка"] },
+      }) } }] });
+      try {
+        const response = await chat(new Request("http://localhost/api/health-chat", { method: "POST", body: JSON.stringify({
+          text: "Замени в субботу планку на жим Палофа на блоке", id: randomUUID(), consent: true,
+        }) }));
+        assert.equal(response.status, 200);
+        assert.match((await response.json()).turns.at(-1).reply, /Расписание сохранено/);
+        const saturday = (await read()).find(day => day.weekday === 6)!;
+        assert.equal(saturday.exercises.length, 6);
+        assert.ok(!saturday.exercises.some(item => item.name === "Планка"));
+        assert.ok(saturday.exercises.some(item => item.name === "Жим Палофа на блоке"));
+      } finally {
+        globalThis.fetch = oldFetch;
+        if (keyBefore === undefined) delete process.env.GROQ_API_KEY;
+        else process.env.GROQ_API_KEY = keyBefore;
+      }
     });
   } finally {
     await prisma.user.deleteMany({ where: { id: { in: [user.id, other.id] } } });

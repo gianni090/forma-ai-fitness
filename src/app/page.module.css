@@ -16,6 +16,7 @@
   color: var(--muted); font-size: 14px; font-weight: 550; transition: background-color .18s, color .18s;
 }
 .navLink > span { width: 21px; text-align: center; font-size: 17px; line-height: 1; }
+.navLink > span svg { display: block; max-width: 100%; height: auto; margin-inline: auto; }
 .navLink:hover { background: var(--soft); color: var(--ink); }
 .navActive, .navActive:hover { background: var(--accent-soft); color: var(--accent); font-weight: 680; }
 .sidebarBottom { margin-top: auto; padding-top: 20px; }

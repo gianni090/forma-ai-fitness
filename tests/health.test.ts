@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { adaptWorkout, decide, doseWeight, localPolicy, normal, permits, readHealth } from "../src/lib/health-policy";
+import { adaptWorkout, decide, doseWeight, localPolicy, normal, permits, readHealth, workoutClarifications, workoutHealthPolicy } from "../src/lib/health-policy";
 import { barbellDanceReply } from "../src/lib/training-restrictions";
 import { planWarmup } from "../src/lib/workout-warmup";
+import type { HealthIntake } from "../src/lib/health-intake";
 
 const legPress = { name: "Жим ногами в платформе", equipment: "Тренажёры", sets: 4, reps: "8–12", notes: "Старый вес 80 кг" };
 const bench = { ...legPress, name: "Жим штанги лёжа", equipment: "Штанга" };
@@ -90,4 +91,75 @@ test("a previously cleared profile restores workouts blocked by an old profile p
   assert.equal(readHealth({ policy, turns, consent: true, pending: null }, { limitations: "" }).policy.mode, "normal");
   const chatReport = turn("4", "Я сломал ногу", "chat");
   assert.equal(readHealth({ policy, turns: [...turns, chatReport], consent: true, pending: null }, { limitations: "" }).policy.mode, "clinical");
+});
+
+test("isolated runny nose and natural baby tooth loss preserve the plan and repair old profile pauses", () => {
+  const old = localPolicy("Перелом ноги", normal, "profile");
+  for (const text of ["насморк", "Только насморк, без температуры", "выпадение молочного зуба", "Сегодня выпал молочный зуб"]) {
+    assert.equal(localPolicy(text, normal, "profile"), normal);
+    assert.equal(decide(normal, normal, { ...suggest, action: "clinical" }, text, "profile"), normal);
+    assert.equal(readHealth({ policy: old, policySource: "profile", consent: true, turns: [], pending: null }, { limitations: text }).policy, normal);
+  }
+  assert.equal(localPolicy("Насморк и температура 38,5", normal, "profile").mode, "clinical");
+  assert.equal(localPolicy("После удара выбил молочный зуб", normal, "profile").mode, "clinical");
+});
+
+test("precise profile and assistant exclusions preserve unaffected exercises", () => {
+  const squat = { ...bench, name: "Приседания со штангой на спине" };
+  const smith = { ...legPress, name: "Приседания в тренажёре Смита" };
+  const combined = { ...day, exercises: [squat, smith, legPress, bench] };
+  const text = "Коррекция плосковальгусной деформации правой ноги, нельзя приседать со штангой, но могу делать жим ногами";
+  const foot = localPolicy(text, normal, "profile");
+  assert.deepEqual(adaptWorkout(combined, foot, "UTC").exercises, [legPress, bench]);
+  const manual = workoutHealthPolicy(null, { limitations: text, excludedExercises: [bench.name] });
+  assert.deepEqual(adaptWorkout(combined, manual, "UTC").exercises, [legPress]);
+  const localized = "Побаливает запястье на жиме";
+  const exclusion = decide(normal, localPolicy(localized, normal, "profile"), { ...suggest, action: "exclude", names: [bench.name] }, localized, "profile");
+  assert.deepEqual(adaptWorkout(day, exclusion, "UTC").exercises, [legPress]);
+  const lighter = decide(normal, localPolicy(localized, normal, "profile"), { ...suggest, action: "exclude", names: [bench.name], lightNames: [legPress.name] }, localized, "profile");
+  assert.equal(adaptWorkout(day, lighter, "UTC").exercises[0].sets, 1);
+  assert.deepEqual(adaptWorkout(day, localPolicy("Ограничение пока уточняю", normal, "profile"), "UTC").exercises, day.exercises);
+});
+
+test("heart-related walking requires a reported duration and rejects strenuous or contradictory permission", () => {
+  const unknown = localPolicy("Проблемы с сердцем", normal, "profile");
+  assert.equal(unknown.mode, "clinical");
+  assert.equal(localPolicy("Можно медленно ходить до 10 минут", unknown, "chat").mode, "clinical");
+  const permission = "Кардиолог разрешил спокойную ходьбу на беговой дорожке до 10 минут";
+  const allowed = localPolicy(permission, unknown, "chat");
+  assert.equal(allowed.mode, "walking");
+  assert.equal(allowed.walkingSeconds, 600);
+  assert.equal(permits(allowed, legPress), false);
+  assert.equal(localPolicy("Кардиолог запретил ходьбу", allowed, "chat").mode, "clinical");
+  assert.equal(localPolicy(permission + " два раза в неделю", unknown, "chat").mode, "clinical");
+  assert.equal(localPolicy(permission + " только при контроле пульса", allowed, "chat").mode, "clinical");
+  assert.equal(localPolicy(permission + ", но сейчас боль в груди", unknown, "chat").mode, "clinical");
+});
+
+test("structured health intake distinguishes cardiac risk, recovery, and explicit movements", () => {
+  const base: HealthIntake = {
+    contexts: [], redFlags: [], diagnoses: "", affectedAreas: "", operations: "", devices: "", symptoms: "",
+    movementLimits: "", purpose: "Восстановить привычную активность", previousActivity: "", tolerance: "", medication: "", readings: "",
+    clearance: "unknown", aerobic: null,
+  };
+  const policy = (healthIntake: HealthIntake) => workoutHealthPolicy(null, { limitations: "", healthIntake });
+  assert.equal(policy({ ...base, diagnoses: "Гипертония" }).mode, "clinical");
+  const missing = workoutClarifications(policy({ ...base, diagnoses: "Гипертония" }), { ...base, medication: "Указано" });
+  assert.equal(missing.length, 2);
+  assert.match(missing[0], /кардиолог разрешил/);
+  assert.equal(policy({ ...base, contexts: ["postoperative"], operations: "Замена тазобедренного сустава" }).mode, "clinical");
+  assert.equal(policy({ ...base, contexts: ["injury"], diagnoses: "Перелом", movementLimits: "Без прыжков" }).mode, "clinical");
+  const exercise = "Кардио на горизонтальном велотренажёре";
+  const admitted: HealthIntake = { ...base, diagnoses: "Гипертония", clearance: "restricted",
+    medication: "Бета-блокатор по назначению", aerobic: { exercise, minutes: 12, weekdays: [1, 5], intensity: "light", pulseCap: 105 },
+  };
+  assert.equal(policy(admitted).mode, "approvedAerobic");
+  assert.match(policy(admitted).note, /105 уд\/мин/);
+  assert.equal(policy({ ...admitted, redFlags: ["chestPain"] }).mode, "clinical");
+  assert.deepEqual(workoutClarifications(policy({ ...admitted, redFlags: ["chestPain"] }), admitted), []);
+  assert.equal(policy({ ...admitted, movementLimits: "Врач запретил физическую нагрузку" }).mode, "clinical");
+  assert.equal(policy({ ...admitted, movementLimits: "Без кардио" }).mode, "clinical");
+  const knee = policy({ ...base, contexts: ["injury"], affectedAreas: "Правое колено", symptoms: "Боль при приседе", movementLimits: "Нельзя приседать со штангой, разрешён жим ногами" });
+  assert.equal(permits(knee, legPress), true);
+  assert.equal(permits(knee, { ...bench, name: "Приседания со штангой на спине" }), false);
 });

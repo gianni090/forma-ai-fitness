@@ -36,6 +36,7 @@ export function ExerciseGuideDialog({ exercise, onClose }: { exercise: ExerciseG
   }, []);
   const guide = exerciseGuide(exercise.name);
   const notes = exercise.notes?.trim();
+  const steps = exercise.technique ?? guide?.steps;
   return <dialog ref={dialog} className={styles.guideDialog} aria-labelledby="technique-title" onClose={onClose}>
     <header className={styles.guideHeader}>
       <div>
@@ -46,7 +47,7 @@ export function ExerciseGuideDialog({ exercise, onClose }: { exercise: ExerciseG
       <form method="dialog"><button className={styles.closeButton} aria-label="Закрыть технику">×</button></form>
     </header>
     <ExerciseArtwork exercise={exercise} large />
-    {guide ? <ol className={styles.guideSteps}>{guide.steps.map(step => <li key={step}>{step}</li>)}</ol>
+    {steps ? <ol className={styles.guideSteps}>{steps.map(step => <li key={step}>{step}</li>)}</ol>
       : !notes && <p className={styles.guideNotes}>Общая подсказка: начните с лёгкой нагрузки и проверьте исходное положение. Двигайтесь плавно в комфортной амплитуде.</p>}
     {notes && <div className={styles.guideNotes}><strong>{guide ? "Заметка к плану" : "Подсказка из плана"}</strong><p>{notes}</p></div>}
   </dialog>;

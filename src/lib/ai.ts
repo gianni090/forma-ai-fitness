@@ -74,7 +74,9 @@ export async function generateProgram(input: Questionnaire, context: TrainingCon
   const split = weeklySplit(input.daysPerWeek);
   const variations = programVariations(profile?.sex);
   const fitnessProfile = profile && {
-    ...profile,
+    goal: profile.goal, age: profile.age, heightCm: profile.heightCm, weightKg: profile.weightKg,
+    gymYears: profile.gymYears, sex: profile.sex, days: profile.days, limitations: profile.limitations,
+    excludedExercises: profile.excludedExercises,
     benchmarks: Object.entries(profile.benchmarks).map(([key, benchmark]) => ({
       exercise: gymExercises[key as GymExercise].name,
       ...benchmark,

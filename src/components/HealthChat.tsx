@@ -5,6 +5,7 @@ import { request } from "@/lib/client";
 import type { HealthTurn } from "@/lib/health-policy";
 import type { HealthInfo } from "@/lib/types";
 import { exerciseCatalog } from "@/lib/exercise-catalog";
+import { localScheduleEdit } from "@/lib/schedule-command";
 import styles from "@/app/page.module.css";
 
 type Conversation = HealthInfo & { turns: HealthTurn[] };
@@ -27,7 +28,7 @@ export function HealthChat({ info, demo, onUpdate }: { info: HealthInfo; demo: b
   useEffect(() => { if (latest.current) latest.current.scrollTop = latest.current.scrollHeight; }, [turns]);
 
   async function send(text: string, retryId?: string, prescription = false) {
-    if (!text.trim() || (!prescription && !consent) || inFlight.current) return;
+    if (!text.trim() || (!prescription && !consent && !localScheduleEdit(text.trim())) || inFlight.current) return;
     inFlight.current = true;
     setBusy(true); setError("");
     const id = retryId || (pending.current?.text === text ? pending.current.id : crypto.randomUUID());
@@ -42,7 +43,7 @@ export function HealthChat({ info, demo, onUpdate }: { info: HealthInfo; demo: b
     finally { inFlight.current = false; setBusy(false); }
   }
   return <section className={styles.panel}>
-    <div className={styles.panelHeader}><div><h2>Здоровье и нагрузка</h2><p>Расскажите, что изменилось в самочувствии, или спросите о движении из своего плана.</p></div></div>
+    <div className={styles.panelHeader}><div><h2>Здоровье и расписание</h2><p>Помощник учитывает сохранённый профиль. Здесь можно изменить день тренировки или упражнения.</p></div></div>
     {demo && <p className={styles.subtitle}>У деморежима общая история. Для проверки используйте вымышленные данные.</p>}
     {!info.configured && <p className={styles.notice}>Ответы ИИ станут доступны после подключения ключа Groq. Ограничения из профиля учитываются локально.</p>}
     {info.note && <p className={styles.safetyNote}>{info.note}</p>}
@@ -50,14 +51,15 @@ export function HealthChat({ info, demo, onUpdate }: { info: HealthInfo; demo: b
       {turns.map(turn => <article key={turn.id}>
         <p className={styles.chatUser}><strong>{turn.source === "profile" ? "Из профиля" : "Вы"}</strong>{turn.text || "Поле ограничений очищено"}</p>
         <p className={styles.chatReply}><strong>{turn.failed ? "Статус" : "Forma"}</strong>{turn.reply || "Обрабатываем сообщение…"}</p>
+        {turn.reply.includes("Расписание сохранено.") && <a className={styles.textButton} href="#overview">Открыть расписание</a>}
         {(!turn.reply || turn.failed) && turn.id === turns.at(-1)?.id && info.configured && <button className={styles.textButton} disabled={busy || !consent} onClick={() => void send(turn.text, turn.id)}>Повторить запрос</button>}
       </article>)}
     </div>
     <form className={styles.stack} onSubmit={event => { event.preventDefault(); void send(draft.trim()); }}>
       {!info.consent && <label className={styles.consent}><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />Разрешаю передавать ограничения, тренировочный профиль и сообщения в Groq для адаптации плана. Это можно выключить в профиле.</label>}
-      <label>Сообщение<textarea maxLength={900} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Какие упражнения остались в плане с моим ограничением?" /></label>
+      <label>Сообщение<textarea maxLength={900} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Добавь в пятницу 6 упражнений на пресс с собственным весом, без кардио." /></label>
       {error && <p role="alert" className={styles.notice}>{error}</p>}
-      <div className={styles.actions}><button className={styles.startButton} disabled={busy || !consent || !draft.trim() || !info.configured}>{busy ? "Обрабатываем…" : "Отправить"}</button></div>
+      <div className={styles.actions}><button className={styles.startButton} disabled={busy || !draft.trim() || (!localScheduleEdit(draft.trim()) && (!consent || !info.configured))}>{busy ? "Обрабатываем…" : "Отправить"}</button></div>
     </form>
     <details className={styles.dayCard}><summary><strong>Указать назначенную врачом нагрузку</strong></summary>
       <form className={styles.historyBody} onSubmit={event => {

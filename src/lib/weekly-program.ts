@@ -1,6 +1,6 @@
 import type { GeneratedProgram } from "./ai";
-import { experienceLevel, goals, type FitnessProfile, type GymExercise } from "./fitness-profile";
-import { plannedRestSeconds } from "./workout-rest";
+import { goals, type FitnessProfile, type GymExercise } from "./fitness-profile";
+import { defaultWorkSets, plannedRestSeconds } from "./workout-rest";
 import { exerciseCatalog, exercisesForGym } from "./exercise-catalog";
 type ExerciseKey = keyof typeof exercisesForGym;
 type SplitDay = { title: string; mainGroups: string[]; accessoryGroup?: string; exercises: ExerciseKey[] };
@@ -58,7 +58,7 @@ export function programVariations(sex: FitnessProfile["sex"]) {
 
 export function buildWeeklyProgram(profile: FitnessProfile): GeneratedProgram {
   const count = profile.days.length;
-  const sets = experienceLevel(profile.gymYears) === "beginner" || count >= 5 ? 2 : 3;
+  const sets = defaultWorkSets;
   const variants = programVariations(profile.sex);
   const days = weeklySplit(count).map(({ title, exercises: exerciseKeys }, index) => {
     const exercises = exerciseKeys.map(key => {

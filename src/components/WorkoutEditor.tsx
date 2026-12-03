@@ -4,7 +4,7 @@ import { ExerciseArtwork, TechniqueButton } from "./ExerciseGuide";
 import type { ExerciseGuideItem } from "@/lib/exercise-guides";
 import { exerciseCatalog, exerciseCategories } from "@/lib/exercise-catalog";
 import { equipmentOptions, type FitnessProfile } from "@/lib/fitness-profile";
-import { plannedRestSeconds } from "@/lib/workout-rest";
+import { defaultWorkSets, plannedRestSeconds } from "@/lib/workout-rest";
 import type { Workout } from "@/lib/types";
 import styles from "@/app/page.module.css";
 export function WorkoutEditor({ workout, busy, onSave, onClose, onTechnique, goal }: { workout: Workout; busy: boolean; onSave: (body: unknown) => Promise<void>; onClose: () => void; onTechnique: (exercise: ExerciseGuideItem) => void; goal: FitnessProfile["goal"] }) {
@@ -38,6 +38,6 @@ export function WorkoutEditor({ workout, busy, onSave, onClose, onTechnique, goa
       <label>Базовый отдых, секунды<input type="number" min={15} max={300} required value={item.restSeconds} onChange={e => change(index, "restSeconds", Number(e.target.value))} /></label>
       <label>Заметка о технике<input maxLength={300} value={item.notes} onChange={e => change(index, "notes", e.target.value)} /></label>
     </div><button type="button" className={styles.textButton} disabled={items.length === 1} onClick={() => setItems(current => current.filter((_, i) => i !== index))}>Убрать упражнение</button></fieldset>)}
-    <div className={styles.actions}><button type="button" className={styles.secondaryButton} disabled={items.length >= 12} onClick={() => setItems(current => [...current, { id: "", name: "", muscleGroup: "", equipment: "Без оборудования", metric: "reps", sets: 2, reps: "8–12", restSeconds: 60, notes: "" }])}>Добавить упражнение</button><button className={styles.startButton} disabled={busy}>{busy ? "Сохраняем…" : "Сохранить изменения"}</button></div>
+    <div className={styles.actions}><button type="button" className={styles.secondaryButton} disabled={items.length >= 12} onClick={() => setItems(current => [...current, { id: "", name: "", muscleGroup: "", equipment: "Без оборудования", metric: "reps", sets: defaultWorkSets, reps: "8–12", restSeconds: 60, notes: "" }])}>Добавить упражнение</button><button className={styles.startButton} disabled={busy}>{busy ? "Сохраняем…" : "Сохранить изменения"}</button></div>
   </form></section>;
 }

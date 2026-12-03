@@ -3,9 +3,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AuthPanel } from "@/components/AuthPanel";
 import { WorkoutEditor } from "@/components/WorkoutEditor";
-import { AiProgramForm } from "@/components/AiProgramForm";
+import { NavIcon } from "@/components/NavIcon";
 import { ProfileForm, type ProfileUpdate } from "@/components/ProfileForm";
 import { WeeklyCalendar } from "@/components/WeeklyCalendar";
+import { HealthPlanSummary } from "@/components/HealthPlanSummary";
 import { ExerciseGuideDialog } from "@/components/ExerciseGuide";
 import { WorkoutExerciseList } from "@/components/WorkoutExerciseList";
 import { ExerciseLibrary } from "@/components/ExerciseLibrary";
@@ -17,14 +18,12 @@ import { request, RequestError } from "@/lib/client";
 import type { ExerciseGuideItem } from "@/lib/exercise-guides";
 import { currentWeekday, weekdays } from "@/lib/fitness-profile";
 import { movementKey } from "@/lib/workout-load";
-import { formatDuration as duration, restAfterSet } from "@/lib/workout-rest";
+import { exerciseTransitionSeconds, formatDuration as duration, restAfterSet } from "@/lib/workout-rest";
 import type { DashboardData, Session, SetEntry, Workout } from "@/lib/types";
-import type { Questionnaire } from "@/lib/ai";
 import styles from "./page.module.css";
 
-type View = "overview" | "workout" | "history" | "plans" | "ai" | "profile" | "library" | "health";
-const views: Array<{ id: View; name: string; icon: string }> = [{ id: "overview", name: "Обзор", icon: "⌂" }, { id: "workout", name: "Тренировка", icon: "◉" }, { id: "history", name: "История", icon: "◷" }, { id: "plans", name: "Мои планы", icon: "▦" }, { id: "ai", name: "AI-тренер", icon: "✦" }, { id: "health", name: "Чат о здоровье", icon: "♡" }, { id: "library", name: "Упражнения", icon: "▤" }, { id: "profile", name: "Профиль", icon: "○" }];
-const initialQuestionnaire: Questionnaire = { goal: "muscle", level: "beginner", daysPerWeek: 3, durationMinutes: 45, equipment: ["Гантели"], limitations: "" };
+type View = "overview" | "workout" | "history" | "plans" | "profile" | "library" | "health";
+const views: { id: View; name: string }[] = [{ id: "overview", name: "Главная" }, { id: "workout", name: "Тренировка" }, { id: "history", name: "История" }, { id: "plans", name: "Мои планы" }, { id: "health", name: "Чат о здоровье" }, { id: "library", name: "Упражнения" }, { id: "profile", name: "Профиль" }];
 const number = (value: number) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(value);
 
 export default function Home() {
@@ -32,36 +31,34 @@ export default function Home() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [sessions, setSessions] = useState<Session[]>([]); const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [view, setView] = useState<View>("overview"); const [loading, setLoading] = useState(true);
-  const [auth, setAuth] = useState(false); const [setup, setSetup] = useState(""); const [message, setMessage] = useState("");
+  const [auth, setAuth] = useState(false); const [showDemo, setShowDemo] = useState(false); const [setup, setSetup] = useState(""); const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(""); const actionLock = useRef(false);
   const [tick, setTick] = useState(() => Date.now()); const [restEnd, setRestEnd] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState(""); const [reps, setReps] = useState("8"); const [weight, setWeight] = useState("0"); const [seconds, setSeconds] = useState("30");
-  const [editingSet, setEditingSet] = useState<SetEntry | null>(null); const pendingSet = useRef<string | null>(null); const pendingAi = useRef<string | null>(null);
-  const [questionnaire, setQuestionnaire] = useState<Questionnaire>(initialQuestionnaire);
+  const [editingSet, setEditingSet] = useState<SetEntry | null>(null); const pendingSet = useRef<string | null>(null); const transitionSet = useRef<string | null>(null);
   const [editor, setEditor] = useState<Workout | null>(null); const [newName, setNewName] = useState("Мой стартовый план"); const [archive, setArchive] = useState(false);
   const [technique, setTechnique] = useState<ExerciseGuideItem | null>(null);
   const [feedbackSession, setFeedbackSession] = useState<Session | null>(null);
   const [rating, setRating] = useState(5); const [effort, setEffort] = useState(6); const [feedbackNotes, setFeedbackNotes] = useState("");
 
-  const refresh = useCallback(async (initial = false) => {
+  const refresh = useCallback(async () => {
     const next = await request<DashboardData>("/api/me");
     if (next.active && !next.health?.restricted && (!next.active.exercises.length || next.active.exercises.some(item => !item.sets))) {
       next.active = (await request<{ session: Session }>("/api/sessions", "POST", {})).session;
     }
     const history = await request<{ sessions: Session[]; nextCursor: string | null }>("/api/sessions");
     setData(next); setSessions(history.sessions); setNextCursor(history.nextCursor); setAuth(false); setSetup("");
-    if (initial) setQuestionnaire(next.user.questionnaire ?? initialQuestionnaire);
     if (next.active) {
       const saved = Number(localStorage.getItem(`rest:${next.active.id}`));
       if (saved && saved > Date.now() && saved < Date.now() + 300_000) setRestEnd(saved);
     }
     return next;
-  }, [setQuestionnaire]);
+  }, []);
   const load = useCallback(async () => {
-    try { await refresh(true); }
+    try { await refresh(); }
     catch (error) {
       if (error instanceof RequestError && error.status === 401) {
-        setAuth(true); setData(null);
+        setAuth(true); setData(null); setShowDemo(error.code === "demo_signed_out");
         setSetup(new URLSearchParams(window.location.search).get("authError") === "1" ? "Ссылка входа устарела или недействительна. Войдите в аккаунт или запросите новую ссылку восстановления." : "");
       }
       else setSetup(error instanceof Error ? error.message : "Не удалось загрузить приложение.");
@@ -84,6 +81,15 @@ export default function Home() {
   function chooseExercise(id: string) {
     setSelectedId(id); setEditingSet(null); pendingSet.current = null;
     const item = data?.active?.exercises.find(item => item.id === id); const target = item?.reps.match(/^\d+/)?.[0];
+    const last = data?.active?.sets.reduce<SetEntry | undefined>((latest, entry) =>
+      !latest || new Date(entry.completedAt) > new Date(latest.completedAt) ? entry : latest, undefined);
+    const now = Date.now();
+    if (data?.active && last && last.exerciseId !== id && restEnd && restEnd > now && transitionSet.current !== last.id) {
+      transitionSet.current = last.id;
+      const updated = restEnd + exerciseTransitionSeconds * 1000;
+      setRestEnd(updated);
+      localStorage.setItem(`rest:${data.active.id}`, String(updated));
+    }
     setReps(target || "8"); setSeconds(target || "30"); setWeight("0");
   }
   async function start(workoutId: string) {
@@ -114,7 +120,7 @@ export default function Home() {
           : active.sets;
         const previous = earlierSets.filter(set => set.exerciseId === selected.id);
         const reference = data?.weightReferences?.[movementKey(selected)];
-        const pause = restAfterSet(selected, saved ?? body, previous, earlierSets.length, reference);
+        const pause = restAfterSet(selected, saved ?? body, previous, earlierSets.length, reference, earlierSets.some(set => set.exerciseId !== selected.id));
         const target = Math.min(now, completedAt) + pause * 1000;
         setTick(now);
         setRestEnd(target);
@@ -132,19 +138,11 @@ export default function Home() {
     }, cancel ? "Тренировка отменена. Записанные подходы сохранены в истории." : "Тренировка завершена. Оцените, как она прошла.");
   }
   function openFeedback(session: Session) { setFeedbackSession(session); setRating(session.feedback?.rating || 5); setEffort(session.feedback?.effort || 6); setFeedbackNotes(session.feedback?.notes || ""); }
-  async function generate() {
-    pendingAi.current ??= crypto.randomUUID();
-    await perform("ai", async () => {
-      try { await request("/api/ai/program", "POST", { ...questionnaire, requestId: pendingAi.current }); pendingAi.current = null; navigate("plans"); }
-      catch (error) { if (error instanceof RequestError && error.status !== 0 && error.code !== "ai_running") pendingAi.current = null; throw error; }
-    }, "Персональная программа создана и выбрана активной.");
-  }
   async function programAction(id: string, action: string, name?: string) { await perform("program", async () => { await request(`/api/programs/${id}`, "PATCH", { action, ...(name ? { name } : {}) }); }, "Программа обновлена."); }
 
   async function saveProfile(profile: ProfileUpdate) {
     await perform("profile", async () => {
       await request("/api/profile", "PATCH", profile);
-      pendingAi.current = null;
       if (profile.createPlan) navigate("overview");
     }, profile.createPlan ? "Недельный план создан." : "Профиль сохранён.");
   }
@@ -154,7 +152,8 @@ export default function Home() {
     actionLock.current = true;
     setBusy("logout");
     try {
-      await request("/api/auth", "POST", { mode: "signout" });
+      const response = await request<{ demo?: boolean }>("/api/auth", "POST", { mode: "signout" });
+      setShowDemo(Boolean(response.demo)); setRestEnd(null); setMessage(""); setEditor(null); setTechnique(null);
       setData(null); setSessions([]); setAuth(true); setFeedbackSession(null);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось выйти.");
@@ -165,7 +164,7 @@ export default function Home() {
   }
 
   if (loading && !data) return <main className={styles.authShell}><section className={styles.authCard}><h1>Forma</h1><p role="status">Загружаем ваш дневник…</p></section></main>;
-  if (auth) return <AuthPanel initialMessage={setup} onAuthenticated={() => void load()} />;
+  if (auth) return <AuthPanel showDemo={showDemo} initialMessage={setup} onAuthenticated={() => void load()} />;
   if (!data) return <main className={styles.authShell}><section className={styles.authCard}><h1>Forma</h1><p className={styles.notice} role="alert">{setup || "Не удалось загрузить данные."}</p><button className={styles.startButton} onClick={() => void load()}>Попробовать снова</button></section></main>;
   const active = data.active; const selected = active?.exercises.find(item => item.id === selectedId) || active?.exercises[0];
   const activeProgram = data.programs.find(item => item.id === data.user.activeProgramId && !item.archivedAt);
@@ -178,9 +177,9 @@ export default function Home() {
   return <main className={styles.shell}>
     <aside className={styles.sidebar}>
       <a href="#overview" className={styles.brand}><span className={styles.brandMark} aria-hidden="true" />Forma</a>
-      <nav className={styles.nav} aria-label="Главное меню">{views.map(item => <a href={`#${item.id}`} className={`${styles.navLink} ${view === item.id ? styles.navActive : ""}`} key={item.id} aria-current={view === item.id ? "page" : undefined}><span aria-hidden="true">{item.icon}</span>{item.name}</a>)}</nav>
+      <nav className={styles.nav} aria-label="Главное меню">{views.map(item => <a href={`#${item.id}`} className={`${styles.navLink} ${view === item.id ? styles.navActive : ""}`} key={item.id} aria-current={view === item.id ? "page" : undefined}><span><NavIcon name={item.id} /></span>{item.name}</a>)}</nav>
       <div className={styles.sidebarBottom}>
-        <button className={styles.profileLink} onClick={() => navigate("profile")}><span className={styles.avatar}>{data.user.name.slice(0, 1)}</span><span>{data.user.name}<small>Ваш профиль</small></span></button>
+        <button className={styles.profileLink} onClick={() => navigate("profile")}><span className={styles.avatar}><NavIcon name="profile" /></span><span>{data.user.name}<small>Ваш профиль</small></span></button>
       </div>
     </aside>
     <section className={styles.content}>
@@ -198,6 +197,7 @@ export default function Home() {
       {message && <div className={styles.notice} role="status" aria-live="polite">{message}</div>}
       {feedbackSession && <section className={styles.panel}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>ОБРАТНАЯ СВЯЗЬ</p><h2>{feedbackSession.title}</h2></div><button className={styles.textButton} onClick={() => setFeedbackSession(null)}>Позже</button></div><form className={styles.formGrid} onSubmit={event => { event.preventDefault(); void perform("feedback", async () => { await request("/api/feedback", "POST", { sessionId: feedbackSession.id, rating, effort, notes: feedbackNotes }); setFeedbackSession(null); }, "Оценка сохранена и будет учтена при генерации программы."); }}><label>Оценка<select value={rating} onChange={e => setRating(Number(e.target.value))}>{[5, 4, 3, 2, 1].map(value => <option key={value} value={value}>{value} / 5</option>)}</select></label><label>Сложность<select value={effort} onChange={e => setEffort(Number(e.target.value))}>{Array.from({ length: 10 }, (_, i) => i + 1).map(value => <option key={value}>{value}</option>)}</select></label><label className={styles.fullField}>Комментарий<textarea maxLength={500} value={feedbackNotes} onChange={e => setFeedbackNotes(e.target.value)} placeholder="Что получилось, что стоит изменить?" /></label><button className={styles.startButton} disabled={Boolean(busy)}>Сохранить оценку</button></form></section>}
       {view === "overview" && <>
+        <HealthPlanSummary profile={data.user.fitnessProfile} name={data.user.name} workouts={activeProgram?.workouts} />
         <div className={styles.stats}>{[{ label: "Тренировок за 7 дней", value: data.stats.weekCount, unit: `/ ${data.user.weeklyGoal}` }, { label: "Тренировок в месяце", value: data.stats.monthCount, unit: "" }, { label: "Объём за 7 дней", value: data.stats.weekVolume, unit: "кг" }].map(item => <article className={styles.statCard} key={item.label}><small>{item.label}</small><strong>{number(item.value)} <em>{item.unit}</em></strong></article>)}</div>
         <section className={styles.panel}>
           <div className={styles.panelHeader}>
@@ -219,25 +219,22 @@ export default function Home() {
       </>}
       {view === "workout" && (active ? <div className={styles.grid}>
         <section className={styles.panel}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>В ПРОЦЕССЕ · {duration(Math.max(0, Math.floor((tick - new Date(active.startedAt).getTime()) / 1000)))}</p><h2>{active.title}</h2><p>Записано подходов · {active.sets.length}</p></div></div><WarmupDetails exercises={active.exercises} goal={goal} warmup={active.warmup} expanded={!active.sets.length} /><WorkoutExerciseList references={data.weightReferences} exercises={active.exercises} active={{ selectedId: selected?.id, sets: active.sets, disabled: Boolean(editingSet), onSelect: chooseExercise }} onTechnique={setTechnique} /><div className={styles.actions}><button className={styles.startButton} disabled={Boolean(busy) || !active.sets.length} onClick={() => void close()}>Завершить тренировку</button><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => void close(true)}>Отменить тренировку</button></div></section>
-        <section className={styles.panel}><div className={styles.panelHeader}><div><h2>{editingSet ? "Исправить подход" : "Записать подход"}</h2><p>{selected?.name}</p></div></div><form className={styles.stack} onSubmit={event => { event.preventDefault(); void addSet(); }}>{selected?.metric === "seconds" ? <label>Длительность, секунды<input type="number" min={1} max={3600} required value={seconds} onChange={e => { setSeconds(e.target.value); pendingSet.current = null; }} /></label> : <div className={styles.formGrid}><label>Повторы<input type="number" min={1} max={selected?.weightCap !== undefined ? Number(selected.reps) : 1000} required value={reps} onChange={e => { setReps(e.target.value); pendingSet.current = null; }} /></label><label>{selected?.equipment === "Гантели" ? "Вес, кг на гантель" : "Вес, кг"}<input type="number" min={0} max={selected?.weightCap ?? 1000} step="0.1" required value={weight} onChange={e => { setWeight(e.target.value); pendingSet.current = null; }} /></label></div>}<button className={styles.startButton} disabled={Boolean(busy) || !selected}>{busy === "set" ? "Сохраняем…" : editingSet ? "Сохранить исправление" : "+ Записать выполненный подход"}</button>{editingSet && <button type="button" className={styles.textButton} onClick={() => { setEditingSet(null); pendingSet.current = null; }}>Отмена редактирования</button>}</form>
+        <section className={styles.panel}><div className={styles.panelHeader}><div><h2>{editingSet ? "Исправить подход" : "Записать подход"}</h2><p>{selected?.name}</p></div></div><form className={styles.stack} onSubmit={event => { event.preventDefault(); void addSet(); }}>{selected?.metric === "seconds" ? <label>Длительность, секунды<input type="number" min={1} max={selected?.timeCap ?? 3600} required value={seconds} onChange={e => { setSeconds(e.target.value); pendingSet.current = null; }} /></label> : <div className={styles.formGrid}><label>Повторы<input type="number" min={1} max={selected?.weightCap !== undefined ? Number(selected.reps) : 1000} required value={reps} onChange={e => { setReps(e.target.value); pendingSet.current = null; }} /></label><label>{selected?.equipment === "Гантели" ? "Вес, кг на гантель" : "Вес, кг"}<input type="number" min={0} max={selected?.weightCap ?? 1000} step="0.1" required value={weight} onChange={e => { setWeight(e.target.value); pendingSet.current = null; }} /></label></div>}<button className={styles.startButton} disabled={Boolean(busy) || !selected}>{busy === "set" ? "Сохраняем…" : editingSet ? "Сохранить исправление" : "+ Записать выполненный подход"}</button>{editingSet && <button type="button" className={styles.textButton} onClick={() => { setEditingSet(null); pendingSet.current = null; }}>Отмена редактирования</button>}</form>
         {restEnd && <div className={styles.restTimer} role="timer"><div><small>Отдых между подходами</small><strong>{remaining ? duration(remaining) : "Время отдыха закончилось"}</strong></div><button className={styles.textButton} onClick={() => { localStorage.removeItem(`rest:${active.id}`); setRestEnd(null); }}>Сбросить</button></div>}
         <div className={styles.setList}>{active.sets.map((entry, i) => <div className={styles.setRow} key={entry.id}><span><strong>{i + 1}. {entry.name}</strong><small>{entry.durationSeconds ? `${entry.durationSeconds} сек` : `${entry.reps} повт. × ${number(entry.weight)} кг`}</small></span><div className={styles.actions}><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => edit(entry)}>Изменить</button><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => void perform("delete", async () => { await request(`/api/sessions/${active.id}/sets/${entry.id}`, "DELETE"); if (editingSet?.id === entry.id) setEditingSet(null); }, "Подход удалён.")}>Убрать</button></div></div>)}</div></section>
       </div> : <section className={styles.panel}><h2>Сейчас нет активной тренировки</h2><p className={styles.subtitle}>Выберите день в своей программе.</p><button className={styles.startButton} onClick={() => navigate("plans")}>Перейти к программам</button></section>)}
       {view === "history" && <section className={styles.panel}><div className={styles.panelHeader}><div><h2>Ваш журнал</h2><p>Результаты остаются здесь после завершения или отмены сессии.</p></div></div>{!sessions.length && <p className={styles.emptyState}>Тренировок пока нет. Начните первую из своего плана.</p>}{sessions.map(session => <details className={styles.historyCard} key={session.id}><summary><span><strong>{session.title}</strong><small>{date(session.startedAt)} · {session.sets.length} подходов</small></span><span className={styles.badge}>{session.finishedAt ? "Завершена" : session.cancelledAt ? "Отменена" : "В процессе"}</span></summary><div className={styles.historyBody}>{session.sets.map(entry => <p key={entry.id}>{entry.name}: {entry.durationSeconds ? `${entry.durationSeconds} сек` : `${entry.reps} × ${number(entry.weight)} кг`}</p>)}<p className={styles.subtitle}>Объём: {number(session.sets.reduce((sum, set) => sum + set.reps * set.weight, 0))} кг{session.finishedAt ? ` · Время сессии: ${duration(Math.floor((new Date(session.finishedAt).getTime() - new Date(session.startedAt).getTime()) / 1000))}` : ""}</p>{session.feedback && <p>Оценка: {session.feedback.rating}/5 · сложность: {session.feedback.effort}/10{session.feedback.notes ? ` · ${session.feedback.notes}` : ""}</p>}{session.finishedAt && <button className={styles.secondaryButton} onClick={() => openFeedback(session)}>{session.feedback ? "Изменить оценку" : "Оценить тренировку"}</button>}</div></details>)}{nextCursor && <button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={async () => { if (actionLock.current) return; actionLock.current = true; setBusy("history"); try { const next = await request<{ sessions: Session[]; nextCursor: string | null }>(`/api/sessions?cursor=${encodeURIComponent(nextCursor)}`); setSessions(current => [...current, ...next.sessions]); setNextCursor(next.nextCursor); } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось загрузить историю."); } finally { actionLock.current = false; setBusy(""); } }}>Загрузить ещё</button>}</section>}
       {view === "plans" && <>
         {editor ? <WorkoutEditor goal={goal} onTechnique={setTechnique} key={editor.id} workout={editor} busy={Boolean(busy)} onClose={() => setEditor(null)} onSave={async body => { const ok = await perform("edit", async () => { await request(`/api/workouts/${editor.id}`, "PATCH", body); }, "Тренировка обновлена. История сохранена."); if (ok) setEditor(null); }} /> : <>
-        <section className={styles.panel}><div className={styles.panelHeader}><h2>Мои программы</h2><button className={styles.textButton} onClick={() => setArchive(value => !value)}>{archive ? "Активные планы" : "Архив"}</button></div><form className={styles.actions} onSubmit={event => { event.preventDefault(); void perform("create", async () => { await request("/api/programs", "POST", { name: newName }); }, "Стартовая программа создана. Можно настроить упражнения."); }}><label className={styles.grow}>Название стартового плана<input required minLength={2} maxLength={80} value={newName} onChange={e => setNewName(e.target.value)} /></label><button className={styles.secondaryButton} disabled={Boolean(busy)}>Создать</button><button type="button" className={styles.startButton} onClick={() => navigate("ai")}>Создать с AI ✦</button></form></section>
+        <section className={styles.panel}><div className={styles.panelHeader}><h2>Мои программы</h2><button className={styles.textButton} onClick={() => setArchive(value => !value)}>{archive ? "Активные планы" : "Архив"}</button></div><form className={styles.actions} onSubmit={event => { event.preventDefault(); void perform("create", async () => { await request("/api/programs", "POST", { name: newName }); }, "Стартовая программа создана. Можно настроить упражнения."); }}><label className={styles.grow}>Название стартового плана<input required minLength={2} maxLength={80} value={newName} onChange={e => setNewName(e.target.value)} /></label><button className={styles.secondaryButton} disabled={Boolean(busy)}>Создать</button></form></section>
         {data.programs.filter(program => Boolean(program.archivedAt) === archive).map(program => <section className={styles.panel} key={program.id}><div className={styles.panelHeader}><div><p className={styles.eyebrow}>{program.id === data.user.activeProgramId ? "АКТИВНАЯ ПРОГРАММА" : `СОЗДАНА ${date(program.createdAt)}`}</p><h2>{program.name}</h2><p>{program.data?.summary}</p></div><div className={styles.actions}>{archive ? <button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={() => void programAction(program.id, "restore")}>Восстановить</button> : <><button className={styles.textButton} disabled={Boolean(busy) || program.id === data.user.activeProgramId} onClick={() => void programAction(program.id, "activate")}>Выбрать активной</button><button className={styles.textButton} disabled={Boolean(busy)} onClick={() => void programAction(program.id, "archive")}>В архив</button></>}</div></div>{program.workouts.map(workout => <details className={styles.dayCard} key={workout.id}><summary><span className={styles.badge}>{weekdays.find(day => day.id === workout.weekday)?.name ?? `ДЕНЬ ${workout.day}`}</span><strong>{workout.title}</strong><small>{workout.durationMinutes && `≈ ${workout.durationMinutes} мин · `}{workout.exercises.length} упражнений</small></summary><div className={styles.historyBody}><WarmupDetails exercises={workout.exercises} goal={goal} warmup={workout.warmup} /><WorkoutExerciseList references={data.weightReferences} exercises={workout.exercises} onTechnique={setTechnique} />{!archive && <div className={styles.actions}><button className={styles.startButton} disabled={Boolean(busy) || Boolean(active) || !workout.exercises.length} onClick={() => void start(workout.id)}>Начать тренировку →</button><button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={() => void editWorkout(workout)}>Изменить упражнения</button></div>}</div></details>)}{program.data?.safetyNote && <p className={styles.safetyNote}>{program.data.safetyNote}</p>}</section>)}
-        {!data.programs.some(program => Boolean(program.archivedAt) === archive) && <p className={styles.emptyState}>{archive ? "Архив пока пуст." : "Программ пока нет. Создайте стартовый план или заполните анкету AI."}</p>}
+        {!data.programs.some(program => Boolean(program.archivedAt) === archive) && <p className={styles.emptyState}>{archive ? "Архив пока пуст." : "Программ пока нет. Создайте стартовый план или попросите помощника в «Чате о здоровье»."}</p>}
         </>}
       </>}
       {view === "health" && data.health && <HealthChat info={data.health} demo={data.demo} onUpdate={refresh} />}
       {view === "library" && <ExerciseLibrary onTechnique={setTechnique} />}
-      {view === "ai" && <AiProgramForm questionnaire={questionnaire} profile={data.user.fitnessProfile} configured={data.aiConfigured} busy={busy}
-        onChange={values => { pendingAi.current = null; setQuestionnaire(current => ({ ...current, ...values })); }}
-        onGenerate={() => void generate()} onProfile={() => navigate("profile")} />}
       {view === "profile" && <section className={styles.panel}>
-        <div className={styles.panelHeader}><h2>Анкета для тренировок</h2>{!data.demo && <button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={() => void logout()}>Выйти из аккаунта</button>}</div>
+        <div className={styles.panelHeader}><h2>Анкета для тренировок</h2><button className={styles.secondaryButton} disabled={Boolean(busy)} onClick={() => void logout()}>{data.demo ? "Выйти из деморежима" : "Выйти из аккаунта"}</button></div>
         <ProfileForm healthConsent={data.health?.consent ?? false} onTechnique={setTechnique} user={data.user} busy={busy} onSave={profile => void saveProfile(profile)} />
       </section>}
     </section>

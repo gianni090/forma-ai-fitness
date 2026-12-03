@@ -10,6 +10,9 @@
 4. Для первого запуска добавьте к `DATABASE_URL` параметры `pgbouncer=true&connection_limit=1&sslmode=require`, а к `DIRECT_URL` — `sslmode=require`. Если query-параметры уже есть, соединяйте их через `&`.
 5. Отключите Data API в настройках Supabase: приложение использует PostgreSQL через Prisma. Supabase Auth продолжает обслуживать вход. Миграции дополнительно включают RLS на таблицах Forma и отзывают клиентские права.
 6. В Authentication включите Email/Password и подтверждение email. Настройте [собственный SMTP](https://supabase.com/docs/guides/auth/auth-smtp) для регистрации реальных пользователей.
+7. Для входа через Google создайте OAuth-клиент типа Web application и добавьте в Google URL обратного вызова, указанный на странице поставщика Google в Supabase Auth. Включите Google в Supabase, заполните Client ID и Client Secret. В URL Configuration добавьте `http://localhost:3000/auth/callback` для локального запуска и `https://<ваш-домен>/auth/callback` для хостинга. [Настройка Google в Supabase Auth](https://supabase.com/docs/guides/auth/social-sign-in/auth-google)
+
+После входа Forma связывает профиль, дневник, расписание и чат с уникальным идентификатором пользователя Supabase. Данные разных аккаунтов разделены в общей PostgreSQL. При наличии настроек Supabase сайт показывает обычный вход.
 
 Никогда не отправляйте пароль базы, SMTP-пароль или секретный AI-ключ в чат и не сохраняйте их в Git. Добавляйте их непосредственно в `.env` и настройки окружения хостинга.
 

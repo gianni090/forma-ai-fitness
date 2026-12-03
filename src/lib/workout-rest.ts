@@ -1,6 +1,8 @@
 import type { FitnessProfile } from "./fitness-profile";
 
 type Movement = { name: string; muscleGroup: string };
+export const defaultWorkSets = 4;
+export const exerciseTransitionSeconds = 10;
 const goalAdjustment = { strength: -5, muscle: 10, fat_loss: -15, health: 0 };
 
 export function formatDuration(seconds: number) {
@@ -35,6 +37,7 @@ export function restAfterSet(
   previous: WorkSet[],
   workoutSets: number,
   reference?: WorkSet,
+  afterAnotherExercise = false,
 ) {
   const { min, max } = restRange(exercise);
   const base = exercise.restSeconds;
@@ -49,6 +52,6 @@ export function restAfterSet(
   const extraForExercise = Math.min(previous.length, 4) * 5;
   const extraForPlan = Math.min(2, Math.max(0, (exercise.sets ?? 3) - 3)) * 5;
   const extraForSession = workoutSets - previous.length >= 8 ? 5 : 0;
-  const extra = (heavier ? 30 : 0) + extraForExercise + extraForPlan + extraForSession;
+  const extra = (heavier ? 30 : 0) + extraForExercise + extraForPlan + extraForSession + (afterAnotherExercise ? exerciseTransitionSeconds : 0);
   return Math.min(max, base + extra);
 }

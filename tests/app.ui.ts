@@ -115,3 +115,30 @@ test("signed-out users see login and can request password recovery", async ({ pa
   await page.getByRole("button", { name: "Отправить ссылку", exact: true }).click();
   await expect(page.getByText("Если аккаунт существует, на почту отправлена ссылка восстановления.", { exact: true })).toBeVisible();
 });
+
+test("profile logout and the Google entry point use the account screen", async ({ page }) => {
+  let signedIn = true;
+  await page.route("**/api/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/auth") {
+      const { mode } = route.request().postDataJSON();
+      if (mode === "signout") { signedIn = false; return route.fulfill({ json: { ok: true } }); }
+      expect(mode).toBe("google");
+      return route.fulfill({ json: { url: "/google-login-test" } });
+    }
+    if (path === "/api/sessions") return route.fulfill({ json: { sessions: [], nextCursor: null } });
+    if (!signedIn) return route.fulfill({ status: 401, json: { error: "Войдите", code: "unauthorized" } });
+    return route.fulfill({ json: {
+      user: { name: "Тест входа", timezone: "Europe/Moscow", weeklyGoal: 3, activeProgramId: null },
+      programs: [], stats: { total: 0, weekCount: 0, monthCount: 0, weekVolume: 0, days: [] },
+    } });
+  });
+  await page.route("**/google-login-test", route => route.fulfill({ body: "Google OAuth test redirect" }));
+  await page.goto("/#profile");
+  await expect(page.getByRole("link", { name: "Главная", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "AI-тренер" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Выйти из аккаунта", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Создать аккаунт", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Войти через Google", exact: true }).click();
+  await expect(page).toHaveURL(/google-login-test/);
+});

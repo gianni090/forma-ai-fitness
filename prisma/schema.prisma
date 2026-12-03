@@ -54,6 +54,7 @@ model PlanWorkout {
   dayOfWeek Int
   weekday   Int?
   durationMinutes Int?
+  skipCardio Boolean @default(false)
   focus     String @default("")
   program   Program @relation(fields: [programId], references: [id], onDelete: Cascade)
   exercises PlanExercise[]

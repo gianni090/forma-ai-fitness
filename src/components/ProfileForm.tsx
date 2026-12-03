@@ -4,11 +4,15 @@ import { useState, type FormEvent } from "react";
 import { ExerciseArtwork, TechniqueButton } from "./ExerciseGuide";
 import type { ExerciseGuideItem } from "@/lib/exercise-guides";
 import { goals, gymExercises, sessionMinutes, weekdays, type FitnessProfile, type GymExercise } from "@/lib/fitness-profile";
+import { exerciseCatalog } from "@/lib/exercise-catalog";
+import { hasIntake } from "@/lib/health-intake";
+import { collectHealthIntake, HealthIntakeForm } from "./HealthIntakeForm";
 import type { DashboardData } from "@/lib/types";
 import styles from "@/app/page.module.css";
 
 export type ProfileUpdate = { name: string; timezone: string; weeklyGoal: number; fitnessProfile: FitnessProfile; healthConsent: boolean; createPlan: boolean };
 const benchmarks = Object.entries(gymExercises) as [GymExercise, (typeof gymExercises)[GymExercise]][];
+const exerciseNames = [...new Set(exerciseCatalog.map(item => item.name))].sort((a, b) => a.localeCompare(b, "ru"));
 
 export function ProfileForm({ user, busy, onSave, onTechnique, healthConsent }: {
   user: DashboardData["user"];
@@ -20,6 +24,7 @@ export function ProfileForm({ user, busy, onSave, onTechnique, healthConsent }: 
   const profile = user.fitnessProfile;
   const [days, setDays] = useState(profile?.days ?? [1, 3, 5, 2, 4, 6, 7].slice(0, user.weeklyGoal));
   const [goal, setGoal] = useState(profile?.goal ?? user.questionnaire?.goal ?? "muscle");
+  const [excludedExercises, setExcludedExercises] = useState(profile?.excludedExercises ?? []);
   const [error, setError] = useState("");
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -40,11 +45,18 @@ export function ProfileForm({ user, busy, onSave, onTechnique, healthConsent }: 
       workingSets[id] = { weightKg, reps };
     }
     const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+    const intake = collectHealthIntake(fields);
+    if (intake.aerobic && !intake.aerobic.weekdays.some(day => days.includes(day))) {
+      setError("В основном расписании должен быть хотя бы один день из допуска врача.");
+      return;
+    }
     onSave({
       name: text("name"), timezone: text("timezone"), weeklyGoal: days.length,
       fitnessProfile: {
         heightCm: numeric("heightCm"), weightKg: numeric("weightKg"), age: numeric("age"), gymYears: numeric("gymYears"),
         sex: text("sex") as FitnessProfile["sex"], goal, days, benchmarks: workingSets, limitations: text("limitations"),
+        excludedExercises,
+        healthIntake: hasIntake(intake) ? intake : null,
       },
       healthConsent: fields.has("healthConsent"),
       createPlan: submitter?.value === "plan",
@@ -79,7 +91,20 @@ export function ProfileForm({ user, busy, onSave, onTechnique, healthConsent }: 
         <label>Повторы<input aria-label={`${exercise.name} — повторы`} name={`${id}-reps`} type="number" min={1} max={100} defaultValue={profile?.benchmarks[id]?.reps ?? ""} /></label>
       </div>)}</div>
     </fieldset>
-    <label>Физические ограничения<textarea name="limitations" maxLength={500} defaultValue={profile?.limitations ?? user.questionnaire?.limitations ?? ""} placeholder="Какие движения нужно исключить или адаптировать?" /></label>
+    <fieldset className={styles.equipment}>
+      <legend>Здоровье и ограничения</legend>
+      <label>Физические ограничения<textarea name="limitations" maxLength={500} defaultValue={profile?.limitations ?? user.questionnaire?.limitations ?? ""} placeholder="Например, приседания со штангой запрещены, жим ногами разрешён." /></label>
+      <p className={styles.subtitle}>Укажите, какие движения исключить и какую нагрузку разрешил врач. Например, «Кардиолог разрешил спокойную ходьбу на дорожке до 10 минут».</p>
+      <label>Исключить упражнение<select value="" disabled={Boolean(busy) || excludedExercises.length >= 30} onChange={event => {
+        const name = event.target.value;
+        if (name) setExcludedExercises(current => [...current, name]);
+      }}>
+        <option value="">Выберите упражнение из каталога</option>
+        {exerciseNames.filter(name => !excludedExercises.includes(name)).map(name => <option key={name}>{name}</option>)}
+      </select></label>
+      {excludedExercises.length > 0 && <div className={styles.actions}>{excludedExercises.map(name => <button key={name} type="button" className={styles.chip} aria-label={`Снять запрет: ${name}`} onClick={() => setExcludedExercises(current => current.filter(item => item !== name))} disabled={Boolean(busy)}>{name} ×</button>)}</div>}
+    </fieldset>
+    <HealthIntakeForm intake={profile?.healthIntake} />
     <label className={styles.consent}><input type="checkbox" name="healthConsent" defaultChecked={healthConsent} />Разрешаю отправлять ограничения, тренировочный профиль и сообщения в Groq для автоматической коррекции плана.</label>
     <p className={styles.subtitle}>Пол можно указать для подбора вариантов вспомогательных упражнений. Вес и объём подбираются по цели, стажу и рабочим подходам.</p>
     {error && <p className={styles.notice} role="alert">{error}</p>}

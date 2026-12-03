@@ -3,7 +3,7 @@ import type { FitnessProfile } from "./fitness-profile";
 import type { MuscleGroup } from "./muscle-groups";
 import type { WarmupStep } from "./workout-warmup";
 import type { WeightReferences } from "./workout-load";
-export type Exercise = { id: string; name: string; muscleGroup: string; equipment: string; sets: number; reps: string; restSeconds: number; metric: string; notes: string; weightCap?: number; light?: boolean };
+export type Exercise = { id: string; name: string; muscleGroup: string; equipment: string; sets: number; reps: string; restSeconds: number; metric: string; notes: string; weightCap?: number; timeCap?: number; light?: boolean; technique?: string[] };
 export type HealthInfo = { consent: boolean; restricted: boolean; note: string; configured: boolean };
 export type Workout = { id: string; title: string; day: number; weekday?: number | null; durationMinutes?: number | null; focus: string; warmup?: WarmupStep[]; exercises: Exercise[] };
 export type SetEntry = { id: string; exerciseId: string; name: string; reps: number; weight: number; durationSeconds: number | null; completedAt: string; requestId?: string | null };

@@ -52,6 +52,8 @@ test("rest varies by exercise, goal and the sets performed", () => {
   const heavier = { reps: 8, weight: 90 };
   assert.equal(restAfterSet(legPress, ordinary, [], 0), 165);
   assert.equal(restAfterSet(legPress, ordinary, [ordinary], 2), 170);
+  assert.equal(restAfterSet(legPress, ordinary, [], 4, undefined, true), 175);
+  assert.equal(restAfterSet(legPress, ordinary, [ordinary], 5, undefined, true), 180);
   assert.equal(restAfterSet(legPress, ordinary, [ordinary, ordinary], 5), 175);
   assert.equal(restAfterSet({ ...legPress, sets: 5 }, ordinary, [ordinary, ordinary], 5), 185);
   assert.equal(restAfterSet(legPress, heavier, [], 0, ordinary), 195);

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { healthIntakeSchema } from "./health-intake";
 
 export const goals = {
   muscle: "Набор мышечной массы",
@@ -49,6 +50,8 @@ export const fitnessProfileSchema = z.object({
     reps: z.number().int().min(1).max(100),
   })),
   limitations: z.string().trim().max(500),
+  excludedExercises: z.array(z.string().trim().min(1).max(100)).max(30).optional(),
+  healthIntake: healthIntakeSchema.nullable().optional(),
 }).refine(profile => profile.age === null || profile.gymYears === null || profile.gymYears <= profile.age, {
   path: ["gymYears"], message: "Стаж в зале не может превышать возраст.",
 });

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { generateProgram, questionnaireSchema } from "@/lib/ai";
 import { reserveGeneration, trainingContext, completeGeneration, programInclude, plannedWorkout } from "@/lib/workouts";
-import { readHealth } from "@/lib/health-policy";
+import { workoutHealthPolicy } from "@/lib/health-policy";
 import { prisma } from "@/lib/prisma";
 import { readBody, assertSameOrigin, json, errorResponse, ApiError } from "@/lib/errors";
 import { experienceLevel, fitnessProfileSchema, sessionMinutes } from "@/lib/fitness-profile";
@@ -10,9 +10,9 @@ export const maxDuration = 180;
 const schema = questionnaireSchema.extend({ requestId: z.string().uuid() });
 async function generationResponse(userId: string, programId: string | null, output: unknown, resumed = false) {
   const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
-  const { policy } = readHealth(user.healthCoach, user.fitnessProfile ?? user.questionnaire);
+  const policy = workoutHealthPolicy(user.healthCoach, user.fitnessProfile ?? user.questionnaire);
   let program = output;
-  if (policy.mode !== "normal" && programId) {
+  if ((policy.mode !== "normal" || policy.excludedNames?.length) && programId) {
     const saved = await prisma.program.findFirstOrThrow({ where: { id: programId, userId }, include: programInclude });
     program = { title: saved.name, summary: policy.note, safetyNote: policy.note, days: saved.planWorkouts.map(day => plannedWorkout(user, day)) };
   }

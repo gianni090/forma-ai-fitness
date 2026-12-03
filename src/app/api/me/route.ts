@@ -6,6 +6,7 @@ import { healthInfo } from "@/lib/health-coach";
 import { computeStats, weeklyMuscleSets } from "@/lib/stats";
 import { fitnessProfileSchema } from "@/lib/fitness-profile";
 import { weightReferences } from "@/lib/workout-load";
+import { demoEnabled } from "@/lib/supabase/server";
 export async function GET() {
   try {
     const user = await requireUser();
@@ -41,7 +42,7 @@ export async function GET() {
       stats: { ...computeStats(recent.map(sessionDto), now, user.timezone), total, muscleSets: weeklyMuscleSets(recordedSets, now, user.timezone) },
       weightReferences: weightReferences(recordedSets, fitnessProfile.data),
       aiConfigured: (process.env.AI_PROVIDER === "ollama" && process.env.NODE_ENV !== "production") || Boolean(process.env.OPENROUTER_API_KEY),
-      demo: process.env.AUTH_DEMO_MODE === "true" && process.env.NODE_ENV !== "production",
+      demo: demoEnabled(),
     });
   } catch (error) { return errorResponse(error); }
 }

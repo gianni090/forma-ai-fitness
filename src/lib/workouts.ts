@@ -3,16 +3,17 @@ import { prisma } from "./prisma";
 import { ApiError } from "./errors";
 import { type GeneratedProgram, type Questionnaire, type TrainingContext, inputHash, aiConfig } from "./ai";
 import { feedbackSchema, setLogSchema } from "./validation";
-import { adaptWorkout, doseWeight, permits, readHealth } from "./health-policy";
+import { adaptWorkout, doseWeight, permits, workoutHealthPolicy } from "./health-policy";
 import { exerciseCatalog } from "./exercise-catalog";
 import { primaryMuscle } from "./muscle-groups";
 import { planWarmup } from "./workout-warmup";
-import { goalOptions } from "./fitness-profile";
+import { currentWeekday, goalOptions } from "./fitness-profile";
 import { z } from "zod";
+import { flatWalk } from "./training-restrictions";
 
 export const workoutInclude = { exercises: { include: { exercise: true }, orderBy: { order: "asc" as const } } } satisfies Prisma.PlanWorkoutInclude;
 export const programInclude = { planWorkouts: { include: workoutInclude, orderBy: { dayOfWeek: "asc" as const } }, versions: { orderBy: { version: "desc" as const }, take: 1 } } satisfies Prisma.ProgramInclude;
-export const sessionInclude = { planWorkout: { select: { title: true } }, exercises: { include: { exercise: true, sets: { orderBy: { completedAt: "asc" as const } } }, orderBy: { order: "asc" as const } }, feedback: { take: 1 } } satisfies Prisma.WorkoutSessionInclude;
+export const sessionInclude = { planWorkout: { select: { title: true, skipCardio: true } }, exercises: { include: { exercise: true, sets: { orderBy: { completedAt: "asc" as const } } }, orderBy: { order: "asc" as const } }, feedback: { take: 1 } } satisfies Prisma.WorkoutSessionInclude;
 type FullSession = Prisma.WorkoutSessionGetPayload<{ include: typeof sessionInclude }>;
 type FullWorkout = Prisma.PlanWorkoutGetPayload<{ include: typeof workoutInclude }>;
 export function workoutDto(workout: FullWorkout) {
@@ -20,22 +21,35 @@ export function workoutDto(workout: FullWorkout) {
 }
 type HealthUser = Pick<User, "healthCoach" | "fitnessProfile" | "questionnaire" | "timezone">;
 const storedGoal = z.object({ goal: z.enum(goalOptions) });
+function workoutPolicy(user: HealthUser) {
+  return workoutHealthPolicy(user.healthCoach, user.fitnessProfile ?? user.questionnaire);
+}
 function trainingGoal(user: HealthUser) {
   return storedGoal.safeParse(user.fitnessProfile).data?.goal
     ?? storedGoal.safeParse(user.questionnaire).data?.goal ?? "health";
 }
-export function plannedWorkout(user: HealthUser, workout: FullWorkout) {
+export function plannedWorkout(user: HealthUser, workout: FullWorkout, policy = workoutPolicy(user)) {
   const dto = workoutDto(workout);
-  const { policy } = readHealth(user.healthCoach, user.fitnessProfile ?? user.questionnaire);
+  if (workout.skipCardio) dto.exercises = dto.exercises.filter(item => item.muscleGroup !== "Кардио");
+  const aerobic = policy.mode === "approvedAerobic" ? policy.aerobic : undefined;
+  if (policy.mode === "walking" || aerobic) {
+    const name = aerobic?.exercise ?? flatWalk;
+    const movement = exerciseCatalog.find(item => item.name === name && item.metric === "seconds");
+    const allowedDay = !aerobic || (dto.weekday !== null && aerobic.weekdays.includes(dto.weekday));
+    dto.exercises = movement && allowedDay ? [{
+      ...movement, id: "approved-movement", planExerciseId: "approved-movement",
+      sets: 1, reps: String(aerobic ? aerobic.minutes * 60 : policy.walkingSeconds), restSeconds: 60, notes: policy.note,
+    }] : [];
+  }
   const dose = policy.dose;
   if (policy.mode === "prescribed" && dose && !dto.exercises.some(item => permits(policy, item))) {
     const movement = exerciseCatalog.find(item => item.name === dose.name);
     if (movement && dto.exercises.some(item => primaryMuscle(item.muscleGroup) === primaryMuscle(movement.muscleGroup))) {
-      dto.exercises.push({ ...movement, id: "prescribed", planExerciseId: "prescribed", sets: dose.sets, reps: String(dose.reps), restSeconds: 120, notes: policy.note });
+      dto.exercises.push({ ...movement, id: "approved-movement", planExerciseId: "approved-movement", sets: dose.sets, reps: String(dose.reps), restSeconds: 120, notes: policy.note });
     }
   }
   const adjusted = adaptWorkout(dto, policy, user.timezone);
-  return { ...adjusted, warmup: planWarmup(adjusted.exercises, trainingGoal(user), policy) };
+  return { ...adjusted, warmup: planWarmup(adjusted.exercises, trainingGoal(user), policy, workout.skipCardio) };
 }
 export function sessionDto(session: FullSession) {
   return {
@@ -49,14 +63,17 @@ export function sessionDto(session: FullSession) {
 export function currentSession(user: HealthUser, session: FullSession) {
   const dto = sessionDto(session);
   if (session.finishedAt || session.cancelledAt) return { ...dto, warmup: [] };
-  const { policy } = readHealth(user.healthCoach, user.fitnessProfile ?? user.questionnaire);
+  const policy = workoutPolicy(user);
+  if (policy.mode === "approvedAerobic" && !policy.aerobic?.weekdays.includes(currentWeekday(new Date(), user.timezone)))
+    return { ...dto, exercises: [], warmup: [] };
   const adjusted = adaptWorkout(dto, policy, user.timezone);
-  return { ...adjusted, warmup: planWarmup(adjusted.exercises, trainingGoal(user), policy) };
+  return { ...adjusted, warmup: planWarmup(adjusted.exercises, trainingGoal(user), policy, session.planWorkout?.skipCardio) };
 }
 export function programDto(user: HealthUser, program: Prisma.ProgramGetPayload<{ include: typeof programInclude }>) {
-  const restricted = readHealth(user.healthCoach, user.fitnessProfile ?? user.questionnaire).policy.mode !== "normal";
+  const policy = workoutPolicy(user);
+  const restricted = policy.mode !== "normal" || Boolean(policy.excludedNames?.length);
   return { id: program.id, name: program.name, archivedAt: program.archivedAt, createdAt: program.createdAt,
-    data: restricted ? null : program.versions[0]?.data, workouts: program.planWorkouts.map(day => plannedWorkout(user, day)),
+    data: restricted ? null : program.versions[0]?.data, workouts: program.planWorkouts.map(day => plannedWorkout(user, day, policy)),
   };
 }
 export async function locked<T>(userId: string, action: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
@@ -91,12 +108,25 @@ export async function startSession(userId: string, planId?: string) {
     }
     const workout = await tx.planWorkout.findFirst({ where: { ...(planId ? { id: planId } : {}), program: { userId, archivedAt: null } }, include: workoutInclude, orderBy: { dayOfWeek: "asc" } });
     if (!workout || !workout.exercises.length) throw new ApiError(400, "Выберите день программы с упражнениями.");
-    const plan = plannedWorkout(user, workout);
+    const policy = workoutPolicy(user);
+    if (policy.mode === "approvedAerobic" && policy.aerobic) {
+      const localDate = new Intl.DateTimeFormat("sv-SE", { timeZone: user.timezone, dateStyle: "short" });
+      const now = new Date();
+      if (!policy.aerobic.weekdays.includes(currentWeekday(now, user.timezone)))
+        throw new ApiError(409, "На сегодня в указанном допуске нет тренировки.", "health_pause");
+      const recent = await tx.setLog.findMany({ where: {
+        completedAt: { gte: new Date(now.getTime() - 26 * 3600000) },
+        sessionExercise: { exercise: { name: policy.aerobic.exercise }, session: { userId } },
+      }, select: { completedAt: true } });
+      if (recent.some(entry => localDate.format(entry.completedAt) === localDate.format(now)))
+        throw new ApiError(409, "На сегодня занятие по допуску уже записано.", "health_pause");
+    }
+    const plan = plannedWorkout(user, workout, policy);
     if (!plan.exercises.length) throw new ApiError(409, "Эта тренировка на паузе из-за ограничений по здоровью.", "health_pause");
     const exercises = [];
     for (const [index, item] of plan.exercises.entries()) {
       const { name, equipment, muscleGroup } = item;
-      const exerciseId = item.id === "prescribed"
+      const exerciseId = item.id === "approved-movement"
         ? (await tx.exercise.upsert({ where: { name_equipment: { name, equipment } }, create: { name, equipment, muscleGroup }, update: {} })).id
         : item.id;
       exercises.push({ exerciseId, order: index + 1, targetSets: item.sets, targetReps: item.reps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes, muscleGroup });
@@ -116,10 +146,16 @@ export async function writeSet(userId: string, sessionId: string, input: unknown
     const item = await tx.sessionExercise.findUnique({ where: { sessionId_exerciseId: { sessionId, exerciseId: values.exerciseId } }, include: { exercise: true, sets: true } });
     if (!item) throw new ApiError(400, "Упражнение отсутствует в тренировке.");
     const user = await tx.user.findUniqueOrThrow({ where: { id: userId } });
-    const policy = readHealth(user.healthCoach, user.fitnessProfile ?? user.questionnaire).policy;
-    if (!permits(policy, item.exercise)) throw new ApiError(409, "Упражнение приостановлено по здоровью.", "health_pause");
+    const policy = workoutPolicy(user);
+    if (policy.mode === "approvedAerobic" && !policy.aerobic?.weekdays.includes(currentWeekday(new Date(), user.timezone)))
+      throw new ApiError(409, "На сегодня в указанном допуске нет тренировки.", "health_pause");
+    if (!permits(policy, { ...item.exercise, muscleGroup: item.muscleGroup || item.exercise.muscleGroup, metric: item.metric }))
+      throw new ApiError(409, "Упражнение приостановлено по здоровью.", "health_pause");
+    const existing = item.sets.some(set => set.id === setId || set.clientKey === values.requestId);
+    const sessionCap = policy.aerobic ? policy.aerobic.minutes * 60 : policy.walkingSeconds;
+    if ((policy.mode === "walking" || policy.mode === "approvedAerobic") && (!values.durationSeconds || values.durationSeconds > (sessionCap ?? 0) || (!existing && item.sets.length)))
+      throw new ApiError(400, "Длительность или количество записей превышают указанный допуск на аэробную нагрузку.");
     if (policy.mode === "prescribed" && policy.dose) {
-      const existing = item.sets.some(set => set.id === setId || set.clientKey === values.requestId);
       if (values.weight > doseWeight(policy, user.timezone)! || values.reps > policy.dose.reps || (!existing && item.sets.length >= policy.dose.sets))
         throw new ApiError(400, "Вес, повторы или число подходов превышают указанное назначение.");
     }
@@ -196,6 +232,13 @@ export async function reserveGeneration(userId: string, input: Questionnaire, re
   });
 }
 export type WeeklySchedule = { weekdays: number[]; durationMinutes: number };
+type PlannedExercise = GeneratedProgram["days"][number]["exercises"][number];
+export async function insertPlanExercises(tx: Prisma.TransactionClient, workoutId: string, exercises: PlannedExercise[], offset = 0) {
+  for (const [index, item] of exercises.entries()) {
+    const exercise = await tx.exercise.upsert({ where: { name_equipment: { name: item.name, equipment: item.equipment } }, update: {}, create: { name: item.name, muscleGroup: item.muscleGroup, equipment: item.equipment } });
+    await tx.planExercise.create({ data: { planWorkoutId: workoutId, exerciseId: exercise.id, order: offset + index + 1, targetSets: item.sets, targetReps: item.reps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes, muscleGroup: item.muscleGroup } });
+  }
+}
 export async function persistProgram(tx: Prisma.TransactionClient, userId: string, program: GeneratedProgram, source: string, schedule?: WeeklySchedule) {
   const created = await tx.program.create({ data: { userId, name: program.title } });
   for (const day of program.days) {
@@ -203,10 +246,7 @@ export async function persistProgram(tx: Prisma.TransactionClient, userId: strin
       programId: created.id, title: day.title, focus: day.focus, dayOfWeek: day.day,
       weekday: schedule?.weekdays[day.day - 1], durationMinutes: schedule?.durationMinutes,
     } });
-    for (const [index, item] of day.exercises.entries()) {
-      const exercise = await tx.exercise.upsert({ where: { name_equipment: { name: item.name, equipment: item.equipment } }, update: {}, create: { name: item.name, muscleGroup: item.muscleGroup, equipment: item.equipment } });
-      await tx.planExercise.create({ data: { planWorkoutId: workout.id, exerciseId: exercise.id, order: index + 1, targetSets: item.sets, targetReps: item.reps, restSeconds: item.restSeconds, metric: item.metric, notes: item.notes, muscleGroup: item.muscleGroup } });
-    }
+    await insertPlanExercises(tx, workout.id, day.exercises);
   }
   await tx.programVersion.create({ data: { programId: created.id, version: 1, source, data: program as unknown as Prisma.InputJsonValue } });
   await tx.user.update({ where: { id: userId }, data: { activeProgramId: created.id } });

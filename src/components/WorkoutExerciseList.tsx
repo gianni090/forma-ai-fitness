@@ -39,7 +39,8 @@ export function WorkoutExerciseList({ exercises, active, onTechnique, references
         <ExerciseArtwork exercise={item} />
         <span className={styles.exerciseInfo}>
           <strong>{item.name}</strong>
-          <small>{item.sets} × {exerciseTarget(item)} · отдых {formatDuration(item.restSeconds)}</small>
+          <small>{item.timeCap !== undefined ? `До ${formatDuration(item.timeCap)}` : `${item.sets} × ${exerciseTarget(item)} · отдых ${formatDuration(item.restSeconds)}`}</small>
+          {item.timeCap !== undefined && <small className={styles.weightHint}>{item.notes}</small>}
           {!isActivity && <small className={styles.weightHint}>{item.light ? "Облегчённый подход · без ориентира по прежнему весу" : item.weightCap !== undefined ? `По назначению · до ${kilograms.format(item.weightCap)} кг` : item.equipment === "Без оборудования" ? "Собственный вес"
             : item.metric === "seconds" ? "Выберите комфортный вес"
               : load !== undefined ? `Ориентир веса · ${kilograms.format(load)} кг${item.equipment === "Гантели" ? " на гантель" : ""}`

@@ -34,16 +34,19 @@ export function workoutWarmup(exercises: { name: string; muscleGroup: string }[]
   ];
 }
 
-export function planWarmup(exercises: { name: string; muscleGroup: string; light?: boolean }[], goal: FitnessProfile["goal"], policy: HealthPolicy): WarmupStep[] {
+export function planWarmup(exercises: { name: string; muscleGroup: string; light?: boolean }[], goal: FitnessProfile["goal"], policy: HealthPolicy, skipCardio = false): WarmupStep[] {
   const first = exercises[0];
   if (!first) return [];
-  if (policy.mode === "prescribed") return [{
+  if (policy.mode === "prescribed" || policy.mode === "walking" || policy.mode === "approvedAerobic") return [{
     title: "Настройка оборудования",
     minutes: 2,
     instructions: `«${first.name}»: подготовьте оборудование и следуйте указанному назначению, включая рекомендации по разминке.`,
   }];
   const standard = policy.mode === "normal" || policy.mode === "noJumps" || policy.mode === "targeted";
-  if (standard && !policy.limits?.some(limit => limit.kind !== "dental")) return workoutWarmup(exercises, goal);
+  if (standard && !policy.excludedNames?.length && !policy.lightNames.length && !policy.limits?.some(limit => limit.kind !== "dental" && limit.kind !== "barbellSquats")) {
+    const steps = workoutWarmup(exercises, goal);
+    return skipCardio ? steps.slice(1) : steps;
+  }
   return [{
     title: "Подготовка к первому движению",
     minutes: 3,

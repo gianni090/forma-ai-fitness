@@ -6,6 +6,7 @@ export type ExerciseGuideItem = {
   muscleGroup: string;
   equipment: string;
   notes?: string;
+  technique?: string[];
 };
 
 const guides: { tile: number; names: RegExp; steps: string[] }[] = [

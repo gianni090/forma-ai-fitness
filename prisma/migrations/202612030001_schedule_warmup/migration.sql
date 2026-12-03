@@ -1,0 +1,1 @@
+ALTER TABLE "PlanWorkout" ADD COLUMN "skipCardio" BOOLEAN NOT NULL DEFAULT false;

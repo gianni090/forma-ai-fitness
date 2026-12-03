@@ -5,11 +5,12 @@ import { prepareHealth, finishHealth, healthInfo } from "@/lib/health-coach";
 import { readHealth } from "@/lib/health-policy";
 import { locked } from "@/lib/workouts";
 import { prisma } from "@/lib/prisma";
+import { localScheduleEdit } from "@/lib/schedule-command";
 
 export const maxDuration = 60;
 const messageSchema = z.object({
   id: z.uuid(), text: z.string().trim().min(1).max(900), consent: z.boolean(), prescription: z.boolean().optional(),
-}).refine(input => input.prescription || input.consent);
+}).refine(input => input.prescription || input.consent || localScheduleEdit(input.text) !== undefined);
 export async function GET() {
   try {
     const user = await requireUser();
